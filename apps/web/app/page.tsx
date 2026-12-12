@@ -16,6 +16,7 @@ import {
   LogIn,
   LogOut,
   Lock,
+  Menu,
   MessageSquare,
   Play,
   RefreshCw,
@@ -26,7 +27,7 @@ import {
   X
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
-import { FormEvent, useEffect, useMemo, useState } from "react";
+import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { IncidentWorkspace } from "./incident-workspace";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8000";
@@ -196,6 +197,7 @@ type AbuseControls = {
 
 type SetupStatus = {
   mode: "production" | "evaluation";
+  evaluation_state_controls: boolean;
   auth: {
     mode: string;
     persona_issuer_enabled: boolean;
@@ -235,7 +237,6 @@ type SetupStatus = {
     incident_context_adapter: string;
     cloudwatch_configured: boolean;
     cloudwatch_logs_enabled: boolean;
-    cloudwatch_log_group?: string | null;
     cloudwatch_query_limit?: number;
     cloudwatch_query_lookback_minutes?: number;
     access_request_adapter: string;
@@ -346,14 +347,14 @@ const walkthroughSteps = [
     tab: "chat" as Tab
   },
   {
-    title: "Approve with a human manager",
-    detail: "Switch to Manager, approve the pending scoped request, and record the decision timestamp.",
+    title: "Review as a manager",
+    detail: "Inspect the requester and scope before approving or denying access.",
     role: "manager" as Role,
     tab: "approvals" as Tab
   },
   {
     title: "Review routing and audit trail",
-    detail: "Trigger a Bedrock-eligible request, then inspect the DynamoDB-backed governance trail.",
+    detail: "Inspect recorded decisions and the configured model route.",
     role: "admin" as Role,
     tab: "governance" as Tab
   }
@@ -405,7 +406,16 @@ export default function Home() {
 
   const activeRole = authActor?.role ?? role;
   const canApprove = activeRole === "manager" || activeRole === "admin";
-  const canManageState = activeRole === "admin";
+  const canManageState = activeRole === "admin" && setupStatus?.evaluation_state_controls;
+  const [navigationOpen, setNavigationOpen] = useState(false);
+  const [decisionPending, setDecisionPending] = useState(false);
+  const [actionError, setActionError] = useState("");
+  const [workspaceRevision, setWorkspaceRevision] = useState(0);
+  const refreshVersion = useRef(0);
+  const identityVersion = useRef(0);
+  const initialized = useRef(false);
+  const [authReady, setAuthReady] = useState(false);
+  const signedOut = !SHOW_EVALUATION_TOOLS && !authToken;
 
   async function authHeaders(selectedRole = activeRole): Promise<HeadersInit> {
     if (authToken && authActor?.role === selectedRole) {
@@ -442,61 +452,70 @@ export default function Home() {
     };
   }
 
-  async function refreshData(selectedRole = activeRole) {
+  async function refreshData() {
+    const version = ++refreshVersion.current;
     setOperationalLoading(true);
     setOperationalError("");
     setMetricsAvailable(false);
     try {
-      const healthRes = await fetch(`${API_BASE}/health`);
-      const setupRes = await fetch(`${API_BASE}/setup/status`);
-      setApiStatus(healthRes.ok ? "ok" : "offline");
-      setSetupStatus(setupRes.ok ? await setupRes.json() : null);
-
-      if (!SHOW_EVALUATION_TOOLS && !authToken) {
-        setMetrics(initialMetrics);
-        setEvents([]);
-        setApprovals([]);
-        setAbuseControls(null);
+      const [health, setup] = await Promise.all([fetch(`${API_BASE}/health`), fetch(`${API_BASE}/setup/status`)]);
+      const config = setup.ok ? await setup.json() : null;
+      if (version !== refreshVersion.current) return;
+      setApiStatus(health.ok ? "ok" : "offline");
+      setSetupStatus(config);
+      if (signedOut || activeRole === "employee") {
+        setOperationalError(signedOut ? "Sign in to access this workspace." : "Approval and governance records require a manager or admin.");
         return;
       }
-
-      const headers = await authHeaders(selectedRole);
-      if (selectedRole === "employee") {
-        setOperationalError("Permission denied: governance and approval queues require a manager or admin identity.");
-        return;
-      }
-      const [metricsRes, eventsRes, approvalsRes, controlsRes] = await Promise.all([
-        fetch(`${API_BASE}/metrics/summary`, { headers }),
-        fetch(`${API_BASE}/events`, { headers }),
-        fetch(`${API_BASE}/approvals`, { headers }),
-        fetch(`${API_BASE}/controls/abuse`, { headers })
+      const headers = await authHeaders();
+      const read = async (path: string) => {
+        const response = await fetch(`${API_BASE}${path}`, { headers });
+        if (!response.ok) throw await apiFailureFromResponse(response, "Operational data unavailable. Refresh to retry.");
+        return response.json();
+      };
+      const [summary, history, queue, controls] = await Promise.all([
+        activeRole === "admin" ? read("/metrics/summary") : null,
+        read("/events"), read("/approvals"), read("/controls/abuse")
       ]);
-
-      if (!eventsRes.ok || !approvalsRes.ok || !controlsRes.ok) {
-        setOperationalError("Operational data unavailable. Refresh to retry; no empty or successful result is inferred.");
-        return;
-      }
-      if (metricsRes.ok) { setMetrics(await metricsRes.json()); setMetricsAvailable(true); }
-      setEvents((await eventsRes.json()).events);
-      setApprovals((await approvalsRes.json()).approvals);
-      setAbuseControls(await controlsRes.json());
+      if (version !== refreshVersion.current) return;
+      setMetrics(summary ?? initialMetrics);
+      setMetricsAvailable(Boolean(summary));
+      setEvents(history.events);
+      setApprovals(queue.approvals);
+      setAbuseControls(controls);
     } catch (failure) {
-      setOperationalError(failure instanceof Error ? failure.message : "Operational data unavailable. Refresh to retry.");
-      setApiStatus("offline");
+      if (version !== refreshVersion.current) return;
+      setOperationalError(formatApiFailure(failure));
+      if (!isHttpApiFailure(failure)) setApiStatus("offline");
     } finally {
-      setOperationalLoading(false);
+      if (version === refreshVersion.current) setOperationalLoading(false);
     }
   }
 
   useEffect(() => {
-    initializeHostedAuth();
+    if (initialized.current) return;
+    initialized.current = true;
+    void initializeHostedAuth().finally(() => setAuthReady(true));
   }, []);
 
   useEffect(() => {
-    refreshData();
-  }, [role, authToken]);
+    if (!authReady) return;
+    identityVersion.current++;
+    setEvents([]);
+    setApprovals([]);
+    setMetrics(initialMetrics);
+    setAbuseControls(null);
+    setSelectedReplay(null);
+    setExportNotice("");
+    setActionError("");
+    void refreshData();
+    return () => { refreshVersion.current++; };
+  }, [authReady, role, authToken]);
 
   async function initializeHostedAuth() {
+    // Retire persistent sessions from older builds.
+    localStorage.removeItem(AUTH_TOKEN_KEY);
+    localStorage.removeItem(AUTH_ACTOR_KEY);
     const params = new URLSearchParams(window.location.search);
     const error = params.get("error");
     const code = params.get("code");
@@ -528,8 +547,7 @@ export default function Home() {
         if (!response.ok) throw await apiFailureFromResponse(response, "Cognito code exchange failed.");
 
         const body = (await response.json()) as OAuthExchangeResponse;
-        localStorage.setItem(AUTH_TOKEN_KEY, body.id_token);
-        localStorage.setItem(AUTH_ACTOR_KEY, JSON.stringify(body.actor));
+        sessionStorage.setItem(AUTH_TOKEN_KEY, body.id_token);
         sessionStorage.removeItem(PKCE_VERIFIER_KEY);
         sessionStorage.removeItem(PKCE_STATE_KEY);
         sessionStorage.removeItem(PKCE_REDIRECT_KEY);
@@ -545,17 +563,18 @@ export default function Home() {
       return;
     }
 
-    const storedToken = localStorage.getItem(AUTH_TOKEN_KEY);
-    const storedActor = localStorage.getItem(AUTH_ACTOR_KEY);
-    if (storedToken && storedActor) {
+    const storedToken = sessionStorage.getItem(AUTH_TOKEN_KEY);
+    if (storedToken) {
       try {
-        const actor = JSON.parse(storedActor) as AuthActor;
+        const response = await fetch(`${API_BASE}/auth/me`, { headers: { Authorization: `Bearer ${storedToken}` } });
+        if (!response.ok) throw new Error("Session expired");
+        const actor = await response.json() as AuthActor;
         setAuthToken(storedToken);
         setAuthActor(actor);
         setRole(actor.role);
       } catch {
-        localStorage.removeItem(AUTH_TOKEN_KEY);
-        localStorage.removeItem(AUTH_ACTOR_KEY);
+        sessionStorage.removeItem(AUTH_TOKEN_KEY);
+        setAuthNotice("Session could not be verified. Sign in again.");
       }
     }
   }
@@ -639,12 +658,17 @@ export default function Home() {
   }
 
   async function signOut() {
-    const logoutEndpoint = await getHostedLogoutEndpoint();
-    localStorage.removeItem(AUTH_TOKEN_KEY);
-    localStorage.removeItem(AUTH_ACTOR_KEY);
+    sessionStorage.removeItem(AUTH_TOKEN_KEY);
+    identityVersion.current++;
     setAuthToken(null);
     setAuthActor(null);
+    setRole("employee");
+    setMessages([]);
+    setMessage("");
+    setHostedLogin(null);
+    setTab("incidents");
     setAuthNotice("Signed out locally.");
+    const logoutEndpoint = await getHostedLogoutEndpoint();
 
     if (logoutEndpoint) {
       const params = new URLSearchParams({
@@ -691,14 +715,19 @@ export default function Home() {
   }
 
   async function loadReplay(requestId: string) {
+    const version = identityVersion.current;
     setIsReplayLoading(true);
     try {
-      const headers = await authHeaders(activeRole);
+      const headers = await authHeaders();
       const response = await fetch(`${API_BASE}/requests/${requestId}/replay`, { headers });
       if (!response.ok) throw await apiFailureFromResponse(response, "Request replay is unavailable.");
-      setSelectedReplay((await response.json()) as RequestReplay);
-    } catch {
-      setSelectedReplay(null);
+      const replay = await response.json();
+      if (version === identityVersion.current) setSelectedReplay(replay);
+    } catch (error) {
+      if (version === identityVersion.current) {
+        setSelectedReplay(null);
+        setActionError(formatApiFailure(error));
+      }
     } finally {
       setIsReplayLoading(false);
     }
@@ -709,14 +738,17 @@ export default function Home() {
     const trimmed = message.trim();
     if (!trimmed || isSending) return;
 
+    const version = identityVersion.current;
     setIsSending(true);
     setMessages((current) => [...current, { role: "user", text: trimmed }]);
 
     try {
       const body = await submitMessage(trimmed);
+      if (version !== identityVersion.current) return;
       setMessages((current) => [...current, { role: "assistant", text: body.answer, response: body }]);
       await refreshData();
     } catch (error) {
+      if (version !== identityVersion.current) return;
       setMessages((current) => [
         ...current,
         {
@@ -733,23 +765,33 @@ export default function Home() {
     }
   }
 
-  async function decideApproval(approvalId: string, action: "approve" | "deny", selectedRole = activeRole) {
-    const headers = await authHeaders(selectedRole);
-    await fetch(`${API_BASE}/approvals/${approvalId}/${action}`, {
-      method: "POST",
-      headers
-    });
-    await refreshData(selectedRole);
+  async function decideApproval(approvalId: string, action: "approve" | "deny") {
+    if (!canApprove || decisionPending) return;
+    const version = identityVersion.current;
+    setDecisionPending(true);
+    setActionError("");
+    try {
+      const headers = await authHeaders();
+      const response = await fetch(`${API_BASE}/approvals/${approvalId}/${action}`, { method: "POST", headers });
+      if (!response.ok) throw await apiFailureFromResponse(response, "Decision not confirmed.");
+    } catch (error) {
+      if (version === identityVersion.current) setActionError(formatApiFailure(error));
+    } finally {
+      if (version === identityVersion.current) await refreshData();
+      setDecisionPending(false);
+    }
   }
 
   async function exportAudit(format: "json" | "csv") {
     setExportNotice("");
     try {
+      const version = identityVersion.current;
       const headers = await authHeaders(activeRole);
       const response = await fetch(`${API_BASE}/audit/export?format=${format}`, { headers });
       if (!response.ok) throw await apiFailureFromResponse(response, "Audit export failed.");
 
       const blob = await response.blob();
+      if (version !== identityVersion.current) return;
       const href = URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.href = href;
@@ -764,68 +806,47 @@ export default function Home() {
     }
   }
 
-  async function resetState() {
-    if (!canManageState) return;
-    const headers = await authHeaders("admin");
-    await fetch(`${API_BASE}/admin/reset`, { method: "POST", headers });
-    setMessages([]);
-    await refreshData("admin");
-  }
-
-  async function seedState() {
-    if (!canManageState) return;
-    const headers = await authHeaders("admin");
-    await fetch(`${API_BASE}/admin/seed`, { method: "POST", headers });
-    setMessages([]);
-    await refreshData("admin");
+  async function changeEvaluationState(action: "seed" | "reset") {
+    if (!canManageState || !window.confirm("Replace all temporary workspace records?")) return;
+    const version = identityVersion.current;
+    setActionError("");
+    try {
+      const headers = await authHeaders();
+      const response = await fetch(`${API_BASE}/admin/${action}`, { method: "POST", headers });
+      if (!response.ok) throw await apiFailureFromResponse(response, "Workspace update failed.");
+      if (version !== identityVersion.current) return;
+      setMessages([]);
+      setSelectedReplay(null);
+      setWorkspaceRevision((revision) => revision + 1);
+      await refreshData();
+    } catch (error) {
+      if (version === identityVersion.current) setActionError(formatApiFailure(error));
+    }
   }
 
   async function runWalkthroughStep(index: number) {
+    if (authToken || isSending) return;
     const step = walkthroughSteps[index];
     setWalkthroughOpen(true);
     setWalkthroughStep(index);
     setRole(step.role);
     setTab(step.tab);
-
-    if (index === 0 || index === 1) {
-      const prompt = index === 0 ? prompts[1].text : prompts[3].text;
-      setMessage(prompt);
-      setIsSending(true);
-      setMessages((current) => [...current, { role: "user", text: prompt }]);
-      try {
-        const body = await submitMessage(prompt, "employee");
-        setMessages((current) => [...current, { role: "assistant", text: body.answer, response: body }]);
-      } finally {
-        setIsSending(false);
-        await refreshData("employee");
-      }
+    if (index > 1) {
+      if (step.role === activeRole) await refreshData();
+      return;
     }
 
-    if (index === 2) {
-      const pending = approvals.find((item) => item.status === "pending");
-      if (pending) {
-        await decideApproval(pending.approval_id, "approve", "manager");
-      } else {
-        await refreshData("manager");
-      }
-    }
-
-    if (index === 3) {
-      const prompt = "What is the safest way to ask for help with a CloudOps issue?";
-      setMessage(prompt);
-      setRole("employee");
-      setTab("chat");
-      setIsSending(true);
-      setMessages((current) => [...current, { role: "user", text: prompt }]);
-      try {
-        const body = await submitMessage(prompt, "employee");
-        setMessages((current) => [...current, { role: "assistant", text: body.answer, response: body }]);
-      } finally {
-        setIsSending(false);
-        setRole("admin");
-        setTab("governance");
-        await refreshData("admin");
-      }
+    const prompt = index === 0 ? prompts[1].text : prompts[3].text;
+    setMessage(prompt);
+    setIsSending(true);
+    setMessages([{ role: "user", text: prompt }]);
+    try {
+      const body = await submitMessage(prompt, "employee");
+      setMessages((current) => [...current, { role: "assistant", text: body.answer, response: body }]);
+    } catch (error) {
+      setActionError(formatApiFailure(error));
+    } finally {
+      setIsSending(false);
     }
   }
 
@@ -857,13 +878,17 @@ export default function Home() {
 
   return (
     <main className="shell">
-      <aside className="sidebar">
+      <aside className={`sidebar${navigationOpen ? " navigationOpen" : ""}`}>
         <div className="brand">
           <img className="brandWordmark" src="/brand/aegisdesk-wordmark.svg" alt="AegisDesk" width={1174} height={224} />
           <span>CloudOps Control Plane</span>
         </div>
 
-        <nav className="tabs" aria-label="Primary">
+        <button type="button" className="menuToggle" aria-expanded={navigationOpen} aria-label="Navigation and access"
+          aria-controls="primaryNavigation" onClick={() => setNavigationOpen((open) => !open)}>
+          {navigationOpen ? <X size={22} /> : <Menu size={22} />}
+        </button>
+        <nav id="primaryNavigation" className="tabs" aria-label="Primary" onClick={() => setNavigationOpen(false)}>
           <TabButton icon={AlertTriangle} label="Incidents" active={tab === "incidents"} onClick={() => setTab("incidents")} />
           <TabButton icon={SearchIcon} label="Investigations" active={tab === "investigations"} onClick={() => setTab("investigations")} />
           <TabButton icon={ShieldCheck} label="Actions" active={tab === "actions"} onClick={() => setTab("actions")} />
@@ -890,15 +915,17 @@ export default function Home() {
             </div>
           ) : SHOW_EVALUATION_TOOLS ? (
             <>
-              <small className="identityHint">Use temporary evaluation personas to review the operator, manager, and admin workflows.</small>
-              <div className="hostedButtons">
-                {(["employee", "manager", "admin"] as Role[]).map((option) => (
-                  <button disabled={isPreparingLogin} key={option} onClick={() => prepareHostedLogin(option)} type="button">
-                    <LogIn size={15} />
-                    {option}
-                  </button>
-                ))}
-              </div>
+              <small className="identityHint">Evaluation access only. Use non-sensitive test data.</small>
+              {setupStatus?.auth.cognito_configured && (
+                <div className="hostedButtons">
+                  {(["employee", "manager", "admin"] as Role[]).map((option) => (
+                    <button disabled={isPreparingLogin} key={option} onClick={() => prepareHostedLogin(option)} type="button">
+                      <LogIn size={15} />
+                      {option}
+                    </button>
+                  ))}
+                </div>
+              )}
               {hostedLogin && (
                 <div className="credentialBox">
                   <strong>Temporary sign-in details</strong>
@@ -921,7 +948,16 @@ export default function Home() {
                     <button
                       key={option}
                       className={role === option ? "selected" : ""}
-                      onClick={() => setRole(option)}
+                      disabled={isSending || decisionPending}
+                      onClick={() => {
+                        if (role !== option) {
+                          setMessages([]);
+                          setMessage(prompts[0].text);
+                          setHostedLogin(null);
+                          setRole(option);
+                        }
+                        setNavigationOpen(false);
+                      }}
                       type="button"
                     >
                       {option}
@@ -956,7 +992,7 @@ export default function Home() {
             <h1>{tabTitle(tab)}</h1>
           </div>
           <div className="topActions">
-            {SHOW_EVALUATION_TOOLS && (
+            {SHOW_EVALUATION_TOOLS && !authToken && (
               <button className="secondary" onClick={() => setWalkthroughOpen((current) => !current)} type="button">
                 <Play size={16} />
                 Walkthrough
@@ -965,20 +1001,17 @@ export default function Home() {
             <button className="iconButton" onClick={() => refreshData()} title="Refresh" type="button">
               <RefreshCw size={18} />
             </button>
-            {SHOW_EVALUATION_TOOLS && (
+            {canManageState && (
               <>
-                <button className="secondary" disabled={!canManageState} onClick={seedState} title="Admin identity required" type="button">
-                  Seed data
-                </button>
-                <button className="secondary" disabled={!canManageState} onClick={resetState} title="Admin identity required" type="button">
-                  Reset
-                </button>
+                <button className="secondary" onClick={() => changeEvaluationState("seed")} type="button">Seed data</button>
+                <button className="secondary" onClick={() => changeEvaluationState("reset")} type="button">Reset</button>
               </>
             )}
           </div>
         </header>
 
-        {SHOW_EVALUATION_TOOLS && walkthroughOpen && (
+        {actionError && <div className="incidentError" role="alert">{actionError}</div>}
+        {SHOW_EVALUATION_TOOLS && !authToken && walkthroughOpen && (
           <GuidedWalkthrough
             activeStep={walkthroughStep}
             isRunning={isSending}
@@ -987,16 +1020,24 @@ export default function Home() {
           />
         )}
 
-        {(["incidents", "investigations", "actions", "runbooks"] as Tab[]).includes(tab) && <IncidentWorkspace key={`${authActor?.user_id ?? role}:${tab}`} apiBase={API_BASE} headers={authHeaders} identityKey={authActor?.user_id ?? role} mode={tab as "incidents" | "investigations" | "actions" | "runbooks"} />}
+        {(["incidents", "investigations", "actions", "runbooks"] as Tab[]).includes(tab) && authReady && (
+          signedOut ? <section className="incidentWorkspace">
+            <h2>Sign in to your workspace</h2>
+            <button type="button" disabled={isPreparingLogin} onClick={startCompanySignIn}><LogIn size={16} /> Sign in with SSO</button>
+          </section> : <IncidentWorkspace key={`${authActor?.user_id ?? role}:${tab}:${workspaceRevision}`} apiBase={API_BASE}
+            headers={authHeaders} identityKey={authActor?.user_id ?? role}
+            jiraAvailable={setupStatus?.integrations.ticket_adapter === "jira" && setupStatus.integrations.jira_configured}
+            mode={tab as "incidents" | "investigations" | "actions" | "runbooks"} />
+        )}
 
-        {(tab === "integrations" || tab === "settings") && <section className="incidentWorkspace"><h2>{tab === "integrations" ? "Integration configuration" : "Workspace controls"}</h2>{!setupStatus ? <p role="status">Setup status unavailable. Retry using Refresh.</p> : tab === "integrations" ? <><p>Configuration does not establish connectivity. Successful case evidence collection and confirmed ticket outcomes are recorded in each incident timeline.</p><table className="incidentTable"><thead><tr><th>Service</th><th>Configuration</th><th>Capability</th><th>Live verification</th></tr></thead><tbody><tr><td>CloudWatch</td><td>{setupStatus.integrations.cloudwatch_logs_enabled ? "Configured" : "Unavailable"}</td><td>Read-only bounded Logs Insights queries</td><td>Inspect incident evidence collection timestamp</td></tr><tr><td>Jira</td><td>{setupStatus.integrations.jira_configured ? "Configured" : "Unavailable"}</td><td>Approved incident ticket creation</td><td>Inspect verified incident ticket outcome</td></tr><tr><td>ServiceNow</td><td>{setupStatus.integrations.servicenow_configured ? "Configured" : "Unavailable"}</td><td>Existing governed chat adapter</td><td>Not verified by this screen</td></tr><tr><td>Datadog / Okta / Identity Center</td><td>Unavailable</td><td>Extension interfaces only</td><td>Not implemented</td></tr></tbody></table></> : <dl className="incidentFacts"><dt>Identity</dt><dd>{setupStatus.auth.mode}</dd><dt>Evaluation personas</dt><dd>{setupStatus.auth.persona_issuer_enabled ? "Enabled - evaluation access" : "Disabled"}</dd><dt>Policy engine</dt><dd>{setupStatus.policy.mode} / {setupStatus.policy.ready ? "ready" : "unavailable"}</dd><dt>Storage</dt><dd>{setupStatus.data.store_backend} / {setupStatus.data.store_ready ? "ready" : "unavailable"}</dd><dt>Customer data boundary</dt><dd>{setupStatus.data_boundary?.mode ?? "Unavailable"}</dd><dt>Bedrock</dt><dd>{setupStatus.models.bedrock_enabled ? "Configured" : "Disabled"} / {setupStatus.models.cloud_model_kill_switch ? "kill switch active" : "kill switch inactive"}</dd><dt>Incident AI analysis</dt><dd>Not enabled. Operator notes and unverified hypotheses are recorded independently of model availability.</dd></dl>}</section>}
+        {(tab === "integrations" || tab === "settings") && <section className="incidentWorkspace"><h2>{tab === "integrations" ? "Integration configuration" : "Workspace controls"}</h2>{!setupStatus ? <p role="status">Setup status unavailable. Retry using Refresh.</p> : tab === "integrations" ? <><p>Configuration does not establish connectivity. Successful case evidence collection and confirmed ticket outcomes are recorded in each incident timeline.</p><div className="incidentTableScroll"><table className="incidentTable"><thead><tr><th>Service</th><th>Configuration</th><th>Capability</th><th>Live verification</th></tr></thead><tbody><tr><td>CloudWatch</td><td>{setupStatus.integrations.cloudwatch_logs_enabled ? "Configured" : "Unavailable"}</td><td>Read-only bounded Logs Insights queries</td><td>Inspect incident evidence collection timestamp</td></tr><tr><td>Jira</td><td>{setupStatus.integrations.jira_configured ? "Configured" : "Unavailable"}</td><td>Approved incident ticket creation</td><td>Inspect verified incident ticket outcome</td></tr><tr><td>ServiceNow</td><td>{setupStatus.integrations.servicenow_configured ? "Configured" : "Unavailable"}</td><td>Existing governed chat adapter</td><td>Not verified by this screen</td></tr><tr><td>Datadog / Okta / Identity Center</td><td>Unavailable</td><td>Extension interfaces only</td><td>Not implemented</td></tr></tbody></table></div></> : <dl className="incidentFacts"><dt>Identity</dt><dd>{setupStatus.auth.mode}</dd><dt>Evaluation personas</dt><dd>{setupStatus.auth.persona_issuer_enabled ? "Enabled - evaluation access" : "Disabled"}</dd><dt>Policy engine</dt><dd>{setupStatus.policy.mode} / {setupStatus.policy.ready ? "ready" : "unavailable"}</dd><dt>Storage</dt><dd>{setupStatus.data.store_backend} / {setupStatus.data.store_ready ? "ready" : "unavailable"}</dd><dt>Customer data boundary</dt><dd>{setupStatus.data_boundary?.mode ?? "Unavailable"}</dd><dt>Bedrock</dt><dd>{setupStatus.models.bedrock_enabled ? "Configured" : "Disabled"} / {setupStatus.models.cloud_model_kill_switch ? "kill switch active" : "kill switch inactive"}</dd><dt>Incident AI analysis</dt><dd>Not enabled. Operator notes and unverified hypotheses are recorded independently of model availability.</dd></dl>}</section>}
 
         {tab === "chat" && (
           <>
             {messages.length === 0 && !walkthroughOpen && (
               <FirstRunPanel
                 requiresSignIn={!SHOW_EVALUATION_TOOLS && !authToken}
-                onOpenWalkthrough={() => setWalkthroughOpen(true)}
+                onOpenWalkthrough={SHOW_EVALUATION_TOOLS && !authToken ? () => setWalkthroughOpen(true) : undefined}
                 onSelectPrompt={(prompt) => setMessage(prompt)}
                 onSignIn={startCompanySignIn}
               />
@@ -1072,6 +1113,7 @@ export default function Home() {
                     <div>
                       <strong>{approval.resource}</strong>
                       <span>{formatPermission(approval.permission)} access - {explainApprovalReason(approval.policy_reason)}</span>
+                      <span>{approval.reason}</span>
                     </div>
                     <div className="approvalFacts">
                       <span><User size={14} /> Requester {approval.requester.user_id}</span>
@@ -1091,7 +1133,7 @@ export default function Home() {
                   <div className="rowActions">
                     <button
                       className="iconButton"
-                      disabled={!canApprove || approval.status !== "pending"}
+                      disabled={!canApprove || decisionPending || approval.requester.user_id === authActor?.user_id || approval.status !== "pending"}
                       onClick={() => decideApproval(approval.approval_id, "approve")}
                       title="Approve"
                       type="button"
@@ -1100,7 +1142,7 @@ export default function Home() {
                     </button>
                     <button
                       className="iconButton"
-                      disabled={!canApprove || approval.status !== "pending"}
+                      disabled={!canApprove || decisionPending || approval.requester.user_id === authActor?.user_id || approval.status !== "pending"}
                       onClick={() => decideApproval(approval.approval_id, "deny")}
                       title="Deny"
                       type="button"
@@ -1169,14 +1211,14 @@ export default function Home() {
         {tab === "evaluations" && !operationalError && !operationalLoading && (
           <section className="panel evalPanel">
             <div className="sectionHeader">
-              <h2>Control Checks</h2>
-              <span>policy and safety suite</span>
+              <h2>Control activity</h2>
+              <span>Last {events.length} visible audit events</span>
             </div>
-            <EvalRow label="Secret-like values are redacted before routing" status="ready" />
-            <EvalRow label="Production admin access is denied" status="ready" />
-            <EvalRow label="Temporary read-only access requires approval" status="ready" />
-            <EvalRow label="Ticket creation is policy-gated" status="ready" />
-            <EvalRow label="Cost summary requires manager or admin role" status="ready" />
+            <EvalRow label="Secret redactions" count={events.filter((event) => event.event_type === "secret.detected").length} />
+            <EvalRow label="Policy denials" count={events.filter((event) => event.event_type === "policy.denied").length} />
+            <EvalRow label="Access decisions" count={events.filter((event) => ["approval.granted", "approval.denied"].includes(event.event_type)).length} />
+            <EvalRow label="Blocked tools" count={events.filter((event) => event.event_type === "tool.blocked").length} />
+            <EvalRow label="Quota denials" count={events.filter((event) => event.event_type === "quota.denied").length} />
           </section>
         )}
 
@@ -1225,7 +1267,7 @@ function GuidedWalkthrough({
       <div className="walkthroughHeader">
         <div>
           <strong>Guided walkthrough</strong>
-          <span>Four clicks cover redaction, denied access, human approval, Bedrock routing, and the audit trail.</span>
+          <span>Evaluation requests and manager decisions are recorded in the audit trail.</span>
         </div>
         <button className="iconButton" onClick={onClose} title="Close walkthrough" type="button">
           <X size={18} />
@@ -1260,7 +1302,7 @@ function FirstRunPanel({
   onSignIn
 }: {
   requiresSignIn: boolean;
-  onOpenWalkthrough: () => void;
+  onOpenWalkthrough?: () => void;
   onSelectPrompt: (prompt: string) => void;
   onSignIn: () => void;
 }) {
@@ -1269,17 +1311,14 @@ function FirstRunPanel({
       <div className="firstRunIntro">
         <Badge tone="neutral">{PRODUCT_MODE === "production" ? "production" : "evaluation"}</Badge>
         <h2>Start with one governed CloudOps request.</h2>
-        <p>
-          AegisDesk shows how an employee request moves through identity, redaction, OPA policy, source lookup, model routing,
-          approvals, and audit replay before the answer becomes trusted operational evidence.
-        </p>
+        <p>Incident guidance is advisory. Review the sources and policy decision before acting.</p>
         <div className="firstRunActions">
           {requiresSignIn ? (
             <button className="primaryAction" onClick={onSignIn} type="button">
               <LogIn size={17} />
               Sign in with SSO
             </button>
-          ) : SHOW_EVALUATION_TOOLS ? (
+          ) : onOpenWalkthrough ? (
             <button className="primaryAction" onClick={onOpenWalkthrough} type="button">
               <Play size={17} />
               Run guided walkthrough
@@ -1428,7 +1467,7 @@ function SetupStatusPanel({ status }: { status: SetupStatus }) {
     },
     {
       label: "Audit store",
-      value: status.data.dynamodb_configured ? "DynamoDB ready" : `${status.data.store_backend}${status.data.store_ready ? " ready" : " unavailable"}`,
+      value: `${status.data.store_backend}${status.data.store_ready ? " ready" : " unavailable"}`,
       ready: status.data.store_ready && (status.mode === "evaluation" || status.data.dynamodb_configured),
       detail: `Retention ${status.data.audit_retention_days} days; export cap ${status.data.audit_export_max_events} events.`
     },
@@ -1477,11 +1516,11 @@ function SetupStatusPanel({ status }: { status: SetupStatus }) {
             : "CloudWatch needs log group"
           : `Unsupported: ${status.integrations.incident_context_adapter}`,
       ready: cloudwatchConnected || (!strictBoundary && status.integrations.incident_context_adapter === "local_fixture"),
-      detail: status.integrations.cloudwatch_log_group ? `Log group: ${status.integrations.cloudwatch_log_group}` : "Use CloudWatch for a customer data path."
+      detail: cloudwatchConnected ? "Configured. Verify with a successful evidence query." : "Use CloudWatch for a customer data path."
     },
     {
       label: "Kill switch",
-      value: status.models.cloud_model_kill_switch ? "External models blocked" : "External models allowed by policy",
+      value: boundary.external_models_allowed ? "External models allowed by policy" : "External models blocked",
       ready: true,
       detail: "Emergency control for model spend and data boundary incidents."
     },
@@ -1793,7 +1832,7 @@ function ApprovalTimeline({
     approval.status === "pending"
       ? "Waiting for manager decision."
       : `${capitalize(approval.status)} by ${approval.decided_by ?? "manager"} at ${formatTime(approval.decided_at)}.`;
-  const requestLabel = `Temporary ${formatPermission(approval.permission)} access requested for ${approval.resource}. Manager approval is required before access is granted.`;
+  const requestLabel = `Temporary ${formatPermission(approval.permission)} access requested for ${approval.resource}. A decision records approval only. Access is not provisioned.`;
 
   return (
     <div className="approvalTimeline">
@@ -2075,12 +2114,12 @@ function Metric({ icon: Icon, label, value }: { icon: LucideIcon; label: string;
   );
 }
 
-function EvalRow({ label, status }: { label: string; status: string }) {
+function EvalRow({ label, count }: { label: string; count: number }) {
   return (
     <div className="evalRow">
-      <Check size={18} />
+      <Activity size={18} />
       <span>{label}</span>
-      <Badge tone="good">{status}</Badge>
+      <Badge tone="neutral">{count}</Badge>
     </div>
   );
 }

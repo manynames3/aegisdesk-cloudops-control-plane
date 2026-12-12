@@ -1,3 +1,8 @@
+output "workspace_mode" {
+  description = "Use this value for NEXT_PUBLIC_AEGISDESK_MODE in the static export."
+  value       = var.customer_mode ? "production" : "evaluation"
+}
+
 output "api_gateway_url" {
   description = "HTTP API Gateway invoke URL."
   value       = aws_apigatewayv2_api.http.api_endpoint

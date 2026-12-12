@@ -59,7 +59,7 @@ For a customer deployment, retain Cognito/JWKS, disable evaluation personas, con
 - Every mutation records identity, time, event, details, trace ID when available, and a separate server-generated request correlation ID. Responses expose `X-AegisDesk-Correlation-ID`; this identifier does not prove trace export.
 - Case input, notes, and log messages use existing pattern-based redaction. This does not detect every possible secret or sensitive identifier.
 - Legacy governance events/replay/JSON exports are redacted on read. Managers see their team's records; the existing admin role retains global legacy audit access. Incident timelines remain team scoped and separate from legacy chat replay/export.
-- Case snapshots have no automatic TTL, immutable archive, or backup/recovery mechanism added here. Define case retention and backups before customer use. Evaluation reset deletes local cases; seed/reset endpoints are disabled when evaluation personas are disabled. Do not use reset as a customer teardown procedure.
+- Incident snapshots have no automatic TTL or immutable archive. Terraform customer mode enables point-in-time recovery, not a tested restore procedure. Seed/reset controls require disposable in-memory evaluation storage and are unavailable on persistent workspaces.
 
 ## API Surface
 
@@ -67,13 +67,13 @@ All case routes require the existing bearer identity. Mutations evaluate existin
 
 | Route | Purpose |
 | --- | --- |
-| `GET /incidents` | List team cases |
+| `GET /incidents?cursor=...` | Up to 25 team summaries in ID order; omit the initial cursor and follow `next_cursor` until null. Use the detail endpoint for the full timeline, evidence and actions. |
 | `POST /incidents` | Create case |
 | `GET /incidents/{id}` | Inspect team case |
 | `PATCH /incidents/{id}` | Validated lifecycle transition |
 | `POST /incidents/{id}/notes` | Redacted operator finding |
 | `POST /incidents/{id}/evidence` | Refresh CloudWatch evidence |
-| `POST /incidents/{id}/actions` | Propose exact Jira ticket |
+| `POST /incidents/{id}/actions` | Propose a Jira ticket with the configured project, issue type and exact payload |
 | `POST /incidents/{id}/actions/{action}/request-approval` | Request human review |
 | `POST /incidents/{id}/actions/{action}/approve` | Independent team approval |
 | `POST /incidents/{id}/actions/{action}/cancel` | Cancel undispatched action |
@@ -82,16 +82,26 @@ All case routes require the existing bearer identity. Mutations evaluate existin
 
 Mutations of an existing case require the currently displayed `version`. No endpoint accepts arbitrary operational commands or editable approved arguments. Chat cannot dispatch Jira ticket creation around this gate. Existing ServiceNow chat and local access approval records are preserved, but do not have the new incident action lifecycle. Access approval does not provision external access.
 
+Upgrade note: unexecuted approvals without an issue type cannot be dispatched. Cancel the undispatched action, propose it again and obtain a fresh independent approval. Never resubmit a dispatch with an uncertain outcome; reconcile it first.
+
 The standalone MCP server remains local fixture tooling and does not dispatch this authenticated incident lifecycle. Runbook excerpts come from the packaged knowledge corpus; review and replace these examples for the customer's actual services before operational use.
 
 ## Verification And Remaining Scope
 
-Run `npm run test:api`, `npm run test:e2e`, `npm run build:web`, `npm run evals`, and `npm run security:scan`. API tests inject controlled CloudWatch/Jira adapters. Playwright launches a loopback Jira HTTP fixture from `apps/web/tests/fixtures/jira.py`; it is not an operational integration and is never imported by the production API. E2E uses in-memory API storage; SQLite persistence and version races have separate API tests. DynamoDB conditional-write/pagination tests use a table double, not live AWS.
+Playwright uses an isolated Jira HTTP fixture and in-memory API storage. The [storage tests](../../services/api/tests/test_release.py) exercise both SQLite and DynamoDB Local for quota races, approval decisions, audit persistence and pagination. To include the emulator tests, start this disposable service in one terminal:
 
-Playwright captures the real running UI at desktop/tablet sizes:
+```bash
+docker run --rm -p 127.0.0.1:8765:8000 \
+  amazon/dynamodb-local@sha256:6ada631ec7aa5fc83446855eb17233e3dad184fec47477e8140c6c569cfe0c86 \
+  -jar DynamoDBLocal.jar -sharedDb -inMemory
+```
+
+Run `TEST_DYNAMODB_PORT=8765 npm run test:api` in a second terminal. Stop the service with Ctrl+C. These tests use loopback and inert credentials. They do not verify AWS IAM or live Jira/CloudWatch connectivity.
+
+Current Playwright runs write screenshots to test output. The following are earlier controlled captures:
 
 - [Incident queue, controlled test](../evidence/screenshots/incident-queue-controlled-desktop.png)
 - [Approved Jira action, controlled test](../evidence/screenshots/incident-actions-controlled-desktop.png)
 - [Incident timeline, controlled test](../evidence/screenshots/incident-timeline-controlled-tablet.png)
 
-Still needed for the full product mission: live customer integration verification, integration connection-test endpoints and permission diagnostics, CloudWatch metrics/trace correlation, editable ownership, case AI hypotheses with evidence citations, ticket updates, unified case/chat audit export, scalable queue pagination, configurable case retention/backups, revocation/recovery exercises, managed telemetry/alarms, and production rollout testing. This implementation creates tickets only; it performs no AWS mitigation actions.
+Still needed for the full product mission: live customer integration verification, integration connection-test endpoints and permission diagnostics, CloudWatch metrics/trace correlation, editable ownership, case AI hypotheses with evidence citations, ticket updates, unified case/chat audit export, incremental queue loading in the browser, configurable case retention and restore testing, revocation/recovery exercises, managed telemetry/alarms, and production rollout testing. This implementation creates tickets only; it performs no AWS mitigation actions.

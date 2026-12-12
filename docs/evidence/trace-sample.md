@@ -2,39 +2,52 @@
 
 Every chat response includes a `trace_id` field, and request replay preserves it alongside redaction, policy, routing, sources, and audit events. Without a configured trace exporter it can be `trace-unavailable`. The separate server-generated request correlation ID does not prove trace export.
 
-## Illustrative Replay Shape
+## Captured Local Export
 
-This schematic example is not a captured OpenTelemetry trace or hosted span export. It shows a local decision without an available trace; the request ID is a placeholder.
+On December 12, 2026, [the trace smoke test](../../scripts/smoke-trace.py) sent a synthetic chat through the FastAPI test client, in-memory SQLite and OPA. A loopback OTLP/HTTP receiver decoded the exported protobuf. The test checked the response trace ID, correlation header and chat span request ID, and checked that the test token and prompt did not appear in the spans. This is a filtered capture, not a hosted trace, latency benchmark or proof of complete redaction.
+
+```bash
+services/api/.venv/bin/python scripts/smoke-trace.py --opa "$(command -v opa)"
+```
+
+Omit `--opa` for the CI smoke test using local Python policy. IDs and durations vary on each run.
 
 ```json
 {
-  "request_id": "<chat-request-id>",
-  "trace_id": "trace-unavailable",
-  "actor": {
-    "user_id": "u-1001",
-    "role": "employee",
-    "team": "payments"
-  },
-  "sanitized_prompt": "Here is the checkout log with token=[REDACTED_CREDENTIAL] and [REDACTED_EMAIL]. Why is this timing out?",
-  "policy_input": {
-    "intent": "incident_triage",
-    "redaction": {
-      "pii_detected": true,
-      "secrets_detected": true
+  "policy_mode": "opa_subprocess",
+  "request_id": "req-098d9844af3f4ff8897f8277cb274840",
+  "trace_id": "3b05e48aa1662793ccdf5d53fb9d36ed",
+  "spans": [
+    {
+      "name": "POST /chat",
+      "span_id": "9f7a9e4dad94f706",
+      "parent": "",
+      "duration_us": 104491
+    },
+    {
+      "name": "aegisdesk.chat",
+      "span_id": "618fd9c28c8b121d",
+      "parent": "9f7a9e4dad94f706",
+      "duration_us": 101133
+    },
+    {
+      "name": "aegisdesk.redaction",
+      "span_id": "d56f2686a1c4c9dd",
+      "parent": "618fd9c28c8b121d",
+      "duration_us": 92
+    },
+    {
+      "name": "aegisdesk.policy.chat",
+      "span_id": "3f7340903832d354",
+      "parent": "618fd9c28c8b121d",
+      "duration_us": 22630
+    },
+    {
+      "name": "aegisdesk.policy.model_route",
+      "span_id": "d0140c3229e06475",
+      "parent": "618fd9c28c8b121d",
+      "duration_us": 17962
     }
-  },
-  "model_route": {
-    "provider": "local",
-    "reason": "secrets_detected_and_redacted",
-    "external_call": false
-  },
-  "audit_events": [
-    "quota.allowed",
-    "request.received",
-    "redaction.completed",
-    "policy.allowed",
-    "model.route.selected",
-    "response.completed"
   ]
 }
 ```

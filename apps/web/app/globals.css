@@ -124,6 +124,11 @@ button:disabled {
   min-height: 100vh;
 }
 
+.menuToggle { display: none; }
+.incidentHeader > div { min-width: 0; overflow-wrap: anywhere; }
+.incidentHeader > div:last-child { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.incidentMetadata, .signedIdentity, .approvalMain { overflow-wrap: anywhere; }
+
 .sidebar {
   display: flex;
   flex-direction: column;
@@ -281,7 +286,7 @@ button:disabled {
   border: 1px solid #304253;
   border-radius: 8px;
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   padding: 3px;
 }
 
@@ -290,7 +295,9 @@ button:disabled {
   border: 0;
   border-radius: 6px;
   color: #c9d3dd;
-  padding: 8px;
+  min-width: 0;
+  font-size: 13px;
+  padding: 9px 1px;
   text-transform: capitalize;
 }
 
@@ -1531,8 +1538,32 @@ button:disabled {
     display: grid;
     height: auto;
     position: relative;
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 12px;
   }
+
+  .menuToggle {
+    display: grid;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    border: 1px solid #53616b;
+    background: transparent;
+    color: white;
+  }
+  .sidebar:not(.navigationOpen) :is(.tabs, .identityPanel, .status) { display: none; }
+  .sidebar :is(.tabs, .identityPanel, .status) { grid-column: 1 / -1; }
+  .incidentFilters > * { min-width: 0; flex: 1 1 110px; }
+  .incidentModalBackdrop { padding: 12px; }
+  .incidentModal { padding: 16px; }
+  .incidentMetadata { gap: 8px; }
+  .incidentSections { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 2px; }
+  .incidentWorkspace .incidentSections button { white-space: normal; padding: 10px 2px; min-height: 44px; font-size: 12px; }
+  .menuToggle { border-radius: 5px; }
+  .incidentWorkspace { padding: 18px 12px; }
+  .incidentWorkspace .incidentBack { margin-bottom: 6px; }
+  .incidentHeader h2 { font-size: 20px; }
 
   .workspace {
     padding: 18px;

@@ -31,7 +31,7 @@ class JsonFormatter(logging.Formatter):
             "message": record.getMessage(),
             "timestamp": self.formatTime(record, "%Y-%m-%dT%H:%M:%S%z"),
         }
-        for key in ("method", "path", "status_code", "duration_ms", "trace_id", "correlation_id"):
+        for key in ("method", "path", "status_code", "duration_ms", "error_id", "trace_id", "correlation_id"):
             value = getattr(record, key, None)
             if value is not None:
                 payload[key] = value
@@ -42,26 +42,29 @@ class RequestLogMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next: Callable) -> Response:
         started = time.perf_counter()
         token = correlation_id.set(f"req-{uuid4().hex}")
+        response = None
         try:
             response = await call_next(request)
-        except Exception:
+            response.headers["X-AegisDesk-Correlation-ID"] = current_correlation_id()
+            response.headers["Cache-Control"] = "no-store"
+            return response
+        finally:
+            status_code = response.status_code if response is not None else 500
+            logger.log(
+                logging.ERROR if status_code >= 500 else logging.INFO,
+                "http_request",
+                extra={
+                    "method": request.method,
+                    "path": getattr(request.scope.get("route"), "path", "unmatched"),
+                    "status_code": status_code,
+                    "duration_ms": round((time.perf_counter() - started) * 1000, 2),
+                    "trace_id": current_trace_id(),
+                    "correlation_id": current_correlation_id(),
+                    "error_id": response.headers.get("X-AegisDesk-Error-ID") if response is not None else None,
+                },
+            )
             correlation_id.reset(token)
-            raise
-        response.headers["X-AegisDesk-Correlation-ID"] = current_correlation_id()
-        duration_ms = round((time.perf_counter() - started) * 1000, 2)
-        logger.info(
-            "http_request",
-            extra={
-                "method": request.method,
-                "path": request.url.path,
-                "status_code": response.status_code,
-                "duration_ms": duration_ms,
-                "trace_id": current_trace_id(),
-                "correlation_id": current_correlation_id(),
-            },
-        )
-        correlation_id.reset(token)
-        return response
+
 
 
 def configure_observability(app: FastAPI, settings: Settings) -> None:

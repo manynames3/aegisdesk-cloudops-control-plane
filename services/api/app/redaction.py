@@ -4,9 +4,8 @@ import re
 
 from .models import RedactionFinding, RedactionResult
 
-
 PATTERNS: list[tuple[str, str, re.Pattern[str]]] = [
-    ("email", "[REDACTED_EMAIL]", re.compile(r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", re.I)),
+    ("email", "[REDACTED_EMAIL]", re.compile(r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", re.IGNORECASE)),
     ("ssn", "[REDACTED_SSN]", re.compile(r"\b\d{3}-\d{2}-\d{4}\b")),
     (
         "api_key",
@@ -16,7 +15,12 @@ PATTERNS: list[tuple[str, str, re.Pattern[str]]] = [
     (
         "credential",
         "[REDACTED_CREDENTIAL]",
-        re.compile(r"\b(?:password|passwd|pwd|token|secret|api_key)\s*[:=]\s*[^\s,;]+", re.I),
+        re.compile(
+            r"\b(?:Bearer|Basic)\s+[A-Za-z0-9_./+=~-]+|"
+            r"""\b(?:password|passwd|pwd|(?:access_|refresh_|id_)?token|(?:client_)?secret|api[_-]?key)["']?\s*[:=]\s*"""
+            r"""(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;]+)""",
+            re.IGNORECASE,
+        ),
     ),
 ]
 

@@ -10,6 +10,12 @@ variable "environment" {
   default     = "portfolio"
 }
 
+variable "customer_mode" {
+  description = "Require Cognito sign-in, disable reviewer access and external models, and enable DynamoDB recovery. Use a dedicated customer stack."
+  type        = bool
+  default     = false
+}
+
 variable "aws_region" {
   description = "AWS region for regional resources."
   type        = string
@@ -62,6 +68,11 @@ variable "incident_context_adapter" {
   description = "Incident evidence provider. Use local_fixture for sample data or cloudwatch for CloudWatch Logs Insights."
   type        = string
   default     = "local_fixture"
+
+  validation {
+    condition     = contains(["local_fixture", "cloudwatch"], var.incident_context_adapter)
+    error_message = "Use local_fixture or cloudwatch."
+  }
 }
 
 variable "incident_cloudwatch_log_group" {
@@ -71,9 +82,9 @@ variable "incident_cloudwatch_log_group" {
 }
 
 variable "incident_cloudwatch_log_group_arn" {
-  description = "IAM resource ARN for the CloudWatch log group queried by AegisDesk. Keep scoped for customer deployments."
+  description = "Optional override for the single configured log group ARN. Wildcard groups are not permitted."
   type        = string
-  default     = "*"
+  default     = ""
 }
 
 variable "incident_query_lookback_minutes" {
@@ -86,6 +97,11 @@ variable "incident_query_limit" {
   description = "Maximum CloudWatch log rows returned for incident context."
   type        = number
   default     = 20
+
+  validation {
+    condition     = var.incident_query_limit >= 1 && var.incident_query_limit <= 100 && floor(var.incident_query_limit) == var.incident_query_limit
+    error_message = "Use a query limit from 1 to 100."
+  }
 }
 
 variable "audit_retention_days" {

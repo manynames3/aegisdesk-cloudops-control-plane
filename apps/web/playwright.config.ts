@@ -1,7 +1,7 @@
 import { defineConfig, devices } from "@playwright/test";
 
-const apiURL = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://127.0.0.1:8000";
-const webURL = process.env.PLAYWRIGHT_BASE_URL ?? "http://127.0.0.1:3000";
+const apiURL = "http://127.0.0.1:8000";
+const webURL = "http://127.0.0.1:3000";
 
 export default defineConfig({
   testDir: "./tests",
@@ -25,7 +25,7 @@ export default defineConfig({
       reuseExistingServer: false
     },
     {
-      command: "AEGISDESK_TICKET_ADAPTER=jira AEGISDESK_JIRA_BASE_URL=http://127.0.0.1:8766 AEGISDESK_JIRA_EMAIL=e2e@example.test AEGISDESK_JIRA_API_TOKEN=controlled-test-credential AEGISDESK_JIRA_PROJECT_KEY=OPS ../../scripts/start-api-for-e2e.sh",
+      command: "AEGISDESK_API_PORT=8000 ../../scripts/start-api-for-e2e.sh",
       url: `${apiURL}/health`,
       timeout: 120_000,
       reuseExistingServer: false
@@ -35,7 +35,7 @@ export default defineConfig({
         "NEXT_PUBLIC_API_BASE_URL=http://127.0.0.1:8000 NEXT_PUBLIC_AEGISDESK_MODE=evaluation NEXT_PUBLIC_SHOW_EVALUATION_TOOLS=true npm run dev -- --hostname 127.0.0.1 --port 3000",
       url: webURL,
       timeout: 120_000,
-      reuseExistingServer: !process.env.CI
+      reuseExistingServer: false
     }
   ],
   projects: [

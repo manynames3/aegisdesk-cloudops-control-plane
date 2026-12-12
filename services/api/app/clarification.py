@@ -5,7 +5,6 @@ from typing import Any
 
 from .models import Actor, ChatRequest, ClarificationResult
 
-
 SERVICE_PATTERNS = (
     "checkout",
     "payment",
@@ -79,11 +78,11 @@ def assess_clarification(intent: str, request: ChatRequest, actor: Actor) -> Cla
 
     if intent in {"production_admin_access", "temporary_read_only_access"}:
         requirements = {
-            "resource": _has_resource(text),
+            "resource": access_resource(request.message) is not None,
             "environment": _has_environment(text),
             "business reason or incident reference": _has_reason(text) or _has_incident_reference(text, request.context),
             "duration": _has_duration(text),
-            "permission scope": _has_permission_scope(text),
+            "permission scope": _read_only_scope(text) if intent == "temporary_read_only_access" else "admin" in text,
         }
         missing = _missing(requirements)
         if not missing:
@@ -93,7 +92,7 @@ def assess_clarification(intent: str, request: ChatRequest, actor: Actor) -> Cla
             risk_level="high",
             missing_fields=missing,
             questions=[
-                "Which exact resource and environment does this apply to?",
+                "Which single target and environment? Use 'Resource: staging-orders-db.' or 'access to the staging orders database'.",
                 "What minimum permission scope is needed, and can read-only access satisfy it?",
                 "What business reason, incident ID, duration, and approver should be recorded?",
             ],
@@ -226,23 +225,18 @@ def _has_impact(text: str) -> bool:
     )
 
 
-def _has_resource(text: str) -> bool:
-    return any(
-        marker in text
-        for marker in (
-            "database",
-            "db",
-            "api",
-            "iam",
-            "role",
-            "policy",
-            "bucket",
-            "lambda",
-            "cluster",
-            "prod-",
-            "arn:",
-        )
+def access_resource(message: str) -> str | None:
+    """Keep the explicit target, never manufacture an asset name from the requester's team."""
+    targets = re.findall(
+        r"\b(?:access\s+to\s+(?:the\s+)?|resource\s*:\s*)"
+        r"([a-z0-9][a-z0-9_./: -]{0,159}?)"
+        r"(?=\s+(?:for|because|during|until|to inspect)\b|[.;](?:\s|$)|\n|$)",
+        message, re.IGNORECASE,
     )
+    if len(targets) != 1 or re.search(r"\b(?:and|or|all|any|except)\b", targets[0], re.IGNORECASE):
+        return None
+    target = targets[0].strip()
+    return target if _has_environment(target.lower()) and re.search(r"[a-z0-9][ -][a-z0-9]", target, re.IGNORECASE) else None
 
 
 def _has_environment(text: str) -> bool:
@@ -266,26 +260,12 @@ def _has_reason(text: str) -> bool:
 
 
 def _has_duration(text: str) -> bool:
-    return bool(re.search(r"\b\d+\s*(minute|minutes|min|mins|hour|hours|hr|hrs|day|days)\b", text)) or any(
-        marker in text for marker in ("until", "expires", "duration")
-    )
+    return bool(re.search(r"\b[1-9]\d*\s*(?:minutes?|mins?|hours?|hrs?|days?)\b", text))
 
 
-def _has_permission_scope(text: str) -> bool:
-    return any(
-        marker in text
-        for marker in (
-            "read-only",
-            "read only",
-            "readonly",
-            "admin",
-            "write",
-            "api access",
-            "iam",
-            "permission",
-            "grant",
-            "least privilege",
-        )
+def _read_only_scope(text: str) -> bool:
+    return bool(re.search(r"\bread[ -]?only\b", text)) and not re.search(
+        r"\b(?:admin|administrator|write|delete|modify|full access)\b", text,
     )
 
 

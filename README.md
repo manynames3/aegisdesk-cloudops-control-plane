@@ -44,13 +44,13 @@ AegisDesk is a self-hosted AWS CloudOps control plane for incident investigation
 | CI/CD | [Nine-job CI](.github/workflows/ci.yml), [manual-gated AWS deployment](.github/workflows/deploy-aws.yml) |
 | Security | [Runtime IAM](infra/terraform/main.tf), [Cognito/JWKS](services/api/app/auth.py), [Rego policies](policies), [data boundary](docs/security/customer-data-boundary.md), secret scan |
 | Reliability | [Versioned dispatch and reconciliation](services/api/app/incidents.py), [failure/recovery procedures](docs/operations/incident-workflow.md) |
-| Observability | [Instrumentation](services/api/app/observability.py), [real historical Lambda logs](docs/evidence/live-operations.md); hosted trace export/alerts remain gaps |
+| Observability | [Local trace capture](docs/evidence/trace-sample.md), [real historical Lambda logs](docs/evidence/live-operations.md); hosted trace export/alerts remain gaps |
 | Cost | Serverless idle profile, quotas/cache/kill switch, [cost drivers](docs/deployment/self-hosted.md#expected-cost); Budget is not a spending cap |
 | Operations | [Runbooks](docs/operations/README.md), [troubleshooting](docs/support/troubleshooting.md), [cleanup](docs/deployment/self-hosted.md#teardown) |
 | Testing | [API tests](services/api/tests), [browser tests](apps/web/tests), [policy tests](policies), [controlled load smoke](docs/evidence/load-smoke.md), MCP/container/infra checks |
 | Documentation | [C4](docs/architecture.md), [ADRs](docs/adrs/README.md), [tradeoffs](docs/architecture/tradeoffs.md), [technical evidence](docs/evidence/technical-review.md) |
 
-The October 10 release passed 61 API tests, 13 browser tests, six control evaluations, nine OPA tests, and three container builds. These are dated verification results, not a hosted load benchmark or proof of customer integration readiness.
+**Local verification, December 12, 2026:** 81 API tests (including DynamoDB Local), 15 Chromium tests, nine OPA tests, six control evaluations and four mocked Terraform plans passed. [Scope and remaining release checks](docs/evidence/technical-review.md). These results do not describe the hosted build.
 
 ## Architecture
 
@@ -113,19 +113,21 @@ npm run build:web
 npm run test:e2e
 npm run evals
 npm run smoke:load
+services/api/.venv/bin/python scripts/smoke-trace.py
 npm run smoke:mcp
 npm run security:scan
 opa test policies
 terraform -chdir=infra/terraform init -backend=false
 npm run validate:infra
+terraform -chdir=infra/terraform test
 git diff --check
 ```
 
-CI also builds the API, web, and MCP images. Browser tests use an isolated local Jira fixture; adapter/DynamoDB contract tests do not replace live provider validation. [Test evidence and boundaries](docs/evidence/technical-review.md).
+CI also builds the API, web and MCP images. Browser tests use a loopback Jira fixture. [Run DynamoDB Local](docs/operations/incident-workflow.md#verification-and-remaining-scope) to include storage integration tests; without `TEST_DYNAMODB_PORT` they skip.
 
 ## Deployment And Identity
 
-[Terraform](infra/terraform) provisions the AWS path. [GitHub Actions](.github/workflows/deploy-aws.yml) uses OIDC rather than stored AWS keys: build Lambda package, validate/plan, then apply/publish/invalidate/smoke only with `confirm=deploy` and the configured GitHub environment. Review the plan and cost impact before apply. [Deployment and recovery instructions](docs/deployment/self-hosted.md).
+[Terraform](infra/terraform) provisions the AWS stack. The manual [deployment workflow](.github/workflows/deploy-aws.yml) uses OIDC, requires passing CI for the current `main` commit before apply and rejects plans with deletions. Review the plan and cost impact before dispatching with `confirm=deploy`. The apply job creates a new plan. [Deployment and recovery](docs/deployment/self-hosted.md).
 
 Evaluation supports Cognito Hosted UI sign-in and a labeled shortcut. Temporary persona credentials are generated for reviewers, not personal accounts. A customer deployment must configure its own identity and integrations and disable evaluation access:
 
@@ -133,11 +135,13 @@ Evaluation supports Cognito Hosted UI sign-in and a labeled shortcut. Temporary 
 NEXT_PUBLIC_AEGISDESK_MODE=production
 NEXT_PUBLIC_SHOW_EVALUATION_TOOLS=false
 AEGISDESK_PERSONA_ISSUER_ENABLED=false
+AEGISDESK_PERSONA_AUTH_ENABLED=false
 AEGISDESK_AUTH_MODE=cognito
+AEGISDESK_POLICY_MODE=opa
 AEGISDESK_DATA_BOUNDARY_MODE=customer_strict
 ```
 
-Apply these settings to the actual frontend build and API deployment: current Terraform/Compose evaluation defaults are not a turnkey production configuration. Integration secrets stay server-side; automated Secrets Manager delivery is not implemented.
+Terraform defaults to evaluation. Use `customer_mode=true` in a separate customer stack and build the frontend for that mode. Configure the Cognito client, issuer, group and team claims, and OPA. Integration secrets stay server-side; automated Secrets Manager delivery is not implemented.
 
 ## Security, Privacy, And Boundaries
 
@@ -161,10 +165,10 @@ Policy failures block mutations. Ambiguous ticket outcomes require reconciliatio
 
 - Public reviewer personas remain enabled; enterprise identity federation and a customer rollout are not verified.
 - Hosted case writes and live CloudWatch/Jira/ServiceNow workflows need verification. Integration configuration is not a connection test.
-- Case retention/backups, immutable archives, scalable queue pagination, and unified incident/chat export remain incomplete.
+- The browser still fetches all case summary pages. Case retention, tested restores, immutable archives and unified incident/chat export remain open.
 - Case AI analysis, ticket updates, cloud mitigation, and authenticated production MCP transport are not implemented. Deterministic guidance and operator hypotheses are not verified root causes.
 
-Next: verify one real sandbox workflow end-to-end, exercise hosted write/recovery and retention, then export a real trace and define actionable alerts. [Full limitations](docs/support/known-limitations.md) and [readiness matrix](docs/architecture/production-readiness-matrix.md).
+Next: verify one real sandbox workflow end-to-end, exercise hosted write/recovery and retention, then verify hosted trace export and alert delivery. [Full limitations](docs/support/known-limitations.md) and [readiness matrix](docs/architecture/production-readiness-matrix.md).
 
 ## Repository Structure
 

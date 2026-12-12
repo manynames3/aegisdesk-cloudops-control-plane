@@ -27,7 +27,15 @@ Response:
 }
 ```
 
-This endpoint creates non-production reviewer personas for the hosted environment. In AWS it uses Cognito Admin APIs to issue Cognito ID tokens; direct local runs can use a local token issuer for fast testing.
+This endpoint creates non-production reviewer personas for the hosted environment. In AWS it uses Cognito Admin APIs to issue Cognito ID tokens; direct local runs can use a local token issuer for fast testing. Evaluation employees and managers belong to payments; admins belong to platform. A conflicting requested team is rejected. Both persona endpoints return 404 when issuance is disabled.
+
+## GET /auth/me
+
+Validates the bearer token and returns the resolved `user_id`, `team` and `role`. The browser verifies a saved session before loading protected data.
+
+## GET /incidents
+
+Returns a team-scoped page of summaries under `incidents`. Supply the returned `next_cursor` as `cursor` until it is null. Fetch a specific case for full details. See [incident endpoints and versioning](../operations/incident-workflow.md#api-surface).
 
 ## GET /auth/hosted-ui-config
 
@@ -173,9 +181,9 @@ Response:
 
 ## Tool Calls Through /chat
 
-The public API does not expose separate public tool endpoints. Tool actions are selected by intent inside `/chat`, authorized by OPA, and returned as structured `tool_calls`. The same governed tool set is also exposed by `services/mcp-tools` as a real MCP server for local agent clients.
+Chat selects tools by intent and evaluates policy before returning structured `tool_calls`. Jira dispatch requires a separately approved incident action. The standalone MCP server is a local fixture, not an authenticated channel to operational integrations.
 
-Example tool call response:
+Example local evaluation preview (no ticket created):
 
 ```json
 {
@@ -189,15 +197,23 @@ Example tool call response:
     "metadata": {}
   },
   "result": {
-    "ticket_id": "TCK-4821",
-    "status": "open"
+    "title": "Investigate checkout timeout",
+    "team": "payments",
+    "severity": "medium",
+    "status": "preview",
+    "adapter": "local_ticket_adapter",
+    "source": "evaluation_fixture"
   }
 }
 ```
 
-Manager/admin cost investigations call AWS Cost Explorer when enabled and cache the summary in DynamoDB. Employee cost investigations return `approval_required`.
+Manager/admin cost investigations call AWS Cost Explorer when enabled and cache the summary in DynamoDB. Employee cost investigations return `approval_required`. Disabled or unverified cost data returns an unavailable result, not a cost estimate.
 
 Incident triage responses include `incident_context` when the request supplies a known incident ID. The source can be `seeded_cloudwatch_logs`, `cloudwatch_logs`, or `incident_context_unavailable`. The local fixture source supports first-run evaluation; the CloudWatch adapter uses bounded Logs Insights queries when configured.
+
+## Access Requests
+
+Use a single named target, explicit read-only scope, a duration and an incident or business reason. For example: "I need read-only access to staging-orders-db for INC-1042. Duration: 2 hours." The local approval records the stated resource and sanitized request. A decision does not grant cloud permissions or enforce expiry in another system.
 
 ## GET /events
 

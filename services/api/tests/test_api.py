@@ -1,19 +1,19 @@
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
-from fastapi.testclient import TestClient
-from botocore.exceptions import ClientError
-from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric import rsa
 import httpx
 import pytest
-
-from app.adapters import CloudWatchIncidentAdapter, JiraTicketAdapter, ServiceNowTicketAdapter, UnavailableTicketAdapter
-from app.auth import create_persona_token, decode_token, jwks_document
 from app import cost_explorer as cost_explorer_module
 from app import llm as llm_module
 from app import main as main_module
 from app import tools as tools_module
+from app.adapters import (
+    CloudWatchIncidentAdapter,
+    JiraTicketAdapter,
+    ServiceNowTicketAdapter,
+    UnavailableTicketAdapter,
+)
+from app.auth import create_persona_token, decode_token, jwks_document
 from app.cost_explorer import CostExplorerUnavailable, get_cost_summary
 from app.llm import LLMUnavailable, maybe_generate_with_bedrock
 from app.main import app, store
@@ -21,7 +21,10 @@ from app.models import Actor, AuditEvent, ModelRoute, PolicyDecision, Role
 from app.policy_engine import PolicyEngine, PolicyUnavailable
 from app.redaction import inspect_and_redact
 from app.store import DemoStore
-
+from botocore.exceptions import ClientError
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+from fastapi.testclient import TestClient
 
 client = TestClient(app)
 
@@ -96,7 +99,7 @@ def test_quota_counter_tracks_role_team_window():
     actor = Actor(user_id="u-quota", role=Role.employee, team="payments")
 
     assert store.quota_count(actor) == 0
-    assert store.increment_quota(actor) == 1
+    assert store.increment_quota(actor, limit=25) == 1
     assert store.quota_count(actor) == 1
 
 
@@ -162,7 +165,7 @@ def test_scoped_read_only_access_request_creates_approval():
     assert client.get("/metrics/summary", headers=auth_headers(Role.admin)).json()["approvals_pending"] == 1
 
 
-def test_employee_can_create_ticket():
+def test_employee_can_preview_ticket_without_external_confirmation():
     response = client.post(
         "/chat",
         headers=auth_headers(Role.employee, team="cloudops", user_id="u-1002"),
@@ -179,7 +182,9 @@ def test_employee_can_create_ticket():
     assert response.status_code == 200
     assert body["tool_calls"][0]["name"] == "ticket.create"
     assert body["tool_calls"][0]["status"] == "allowed"
-    assert body["tool_calls"][0]["result"]["ticket_id"].startswith("TCK-")
+    assert body["tool_calls"][0]["result"]["status"] == "preview"
+    assert "ticket_id" not in body["tool_calls"][0]["result"]
+    assert "No external ticket" in body["answer"]
 
 
 def test_vague_ticket_request_waits_for_ticket_fields():
@@ -705,5 +710,6 @@ def test_seed_state_requires_admin_and_populates_governance_state():
     assert response.status_code == 200
     assert metrics["requests_total"] == 6
     assert metrics["redactions_total"] >= 2
-    assert metrics["denied_actions"] == 1
-    assert metrics["tool_calls_total"] >= 2
+    assert metrics["denied_actions"] == 2  # admin access and unavailable cost evidence
+    assert metrics["tool_calls_total"] == 1  # ticket preview, never a cost result
+    assert any(e.event_type == "tool.blocked" and e.metadata.get("tool") == "cost.summary" for e in store.events)

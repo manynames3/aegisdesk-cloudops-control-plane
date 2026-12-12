@@ -8,22 +8,40 @@ from typing import Annotated
 from uuid import uuid4
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
-from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
-from .auth import AuthError, create_persona_token, decode_token, jwks_document, require_actor, require_admin, require_manager_or_admin
+from .auth import (
+    AuthError,
+    create_persona_token,
+    decode_token,
+    jwks_document,
+    require_actor,
+    require_admin,
+    require_manager_or_admin,
+)
 from .clarification import assess_clarification, build_clarification_answer
-from .cognito_auth import CognitoSessionError, create_persona_session, ensure_persona_user, exchange_oauth_code
+from .cognito_auth import (
+    CognitoSessionError,
+    create_persona_session,
+    ensure_persona_user,
+    exchange_oauth_code,
+)
 from .cost_explorer import CostExplorerUnavailable, get_cost_summary
-from .knowledge_base import format_knowledge_context, retrieve_knowledge, summarize_knowledge_guidance
-from .llm import LLMUnavailable, maybe_generate_with_bedrock
 from .incidents import incident_router
+from .knowledge_base import (
+    format_knowledge_context,
+    retrieve_knowledge,
+    summarize_knowledge_guidance,
+)
+from .llm import LLMUnavailable, maybe_generate_with_bedrock
 from .model_router import select_model_route
 from .models import (
+    AbuseControls,
     Actor,
     AnswerSource,
     ApprovalList,
-    AbuseControls,
+    ApprovalStatus,
     AuditEvent,
     ChatRequest,
     ChatResponse,
@@ -38,16 +56,27 @@ from .models import (
     PersonaTokenResponse,
     RequestReplay,
     Role,
-    TrustedSourceScore,
     ToolCall,
+    TrustedSourceScore,
 )
-from .observability import configure_observability, current_trace_id, tracer
+from .observability import (
+    configure_observability,
+    current_correlation_id,
+    current_trace_id,
+    tracer,
+)
 from .policy import QUOTA_LIMITS_BY_ROLE, classify_intent
 from .policy_engine import PolicyEngine, PolicyUnavailable
 from .redaction import inspect_and_redact
 from .settings import get_settings
-from .store import actor_from, create_store
-from .tools import create_ticket, lookup_cost_summary, lookup_incident_context, lookup_incident_context_tool, request_read_only_access
+from .store import DemoStore, actor_from, create_store
+from .tools import (
+    create_ticket,
+    lookup_cost_summary,
+    lookup_incident_context,
+    lookup_incident_context_tool,
+    request_read_only_access,
+)
 
 settings = get_settings()
 
@@ -63,6 +92,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["X-AegisDesk-Correlation-ID", "X-AegisDesk-Error-ID"],
 )
 configure_observability(app, settings)
 
@@ -83,20 +113,33 @@ async def http_exception_handler(request: Request, exc: HTTPException) -> JSONRe
     )
 
 
+def _persona_team(request: PersonaTokenRequest) -> str:
+    team = "platform" if request.role == Role.admin else "payments"
+    if request.team is not None and request.team != team:
+        raise HTTPException(403, "evaluation_team_is_fixed")
+    return team
+
+
 @app.post("/auth/persona-token", response_model=PersonaTokenResponse)
 def persona_token(request: PersonaTokenRequest) -> PersonaTokenResponse:
     if not settings.persona_issuer_enabled:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="persona_token_issuer_disabled")
 
-    actor = reviewer_actor_for_role(request.role, request.team)
+    team = _persona_team(request)
+    actor = reviewer_actor_for_role(request.role, team)
     if settings.auth_mode == "cognito":
         try:
-            access_token, actor = create_persona_session(request.role, request.team, settings)
+            access_token, actor = create_persona_session(request.role, team, settings)
         except CognitoSessionError as exc:
             raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
         return PersonaTokenResponse(access_token=access_token, actor=actor)
 
     return PersonaTokenResponse(access_token=create_persona_token(actor), actor=actor)
+
+
+@app.get("/auth/me", response_model=Actor)
+def current_actor(actor: Annotated[Actor, Depends(require_actor)]):
+    return actor
 
 
 @app.get("/auth/hosted-ui-config", response_model=HostedAuthConfig)
@@ -111,7 +154,7 @@ def hosted_ui_login(request: PersonaTokenRequest) -> HostedLoginResponse:
     if settings.auth_mode != "cognito":
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="hosted_ui_requires_cognito")
     try:
-        username, password, actor = ensure_persona_user(request.role, request.team, settings)
+        username, password, actor = ensure_persona_user(request.role, _persona_team(request), settings)
     except CognitoSessionError as exc:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
 
@@ -197,7 +240,7 @@ def ready():
 
 @app.post("/chat", response_model=ChatResponse)
 def chat(request: ChatRequest, actor: Annotated[Actor, Depends(require_actor)]) -> ChatResponse:
-    return process_chat(request, actor)
+    return process_chat(request, actor, request_id=current_correlation_id())
 
 
 @app.get("/events", response_model=EventList)
@@ -242,6 +285,7 @@ def setup_status():
     )
     return {
         "mode": "production" if not settings.persona_issuer_enabled else "evaluation",
+        "evaluation_state_controls": _can_reset_state(),
         "auth": {
             "mode": settings.auth_mode,
             "persona_issuer_enabled": settings.persona_issuer_enabled,
@@ -268,7 +312,7 @@ def setup_status():
         "data_boundary": {
             "mode": settings.data_boundary_mode,
             "sanitized_only_audit": settings.data_boundary_mode == "customer_strict",
-            "external_models_allowed": settings.data_boundary_mode != "customer_strict" and not settings.cloud_model_kill_switch,
+            "external_models_allowed": settings.enable_bedrock and settings.data_boundary_mode != "customer_strict" and not settings.cloud_model_kill_switch,
             "fixture_data_allowed": settings.data_boundary_mode != "customer_strict",
             "real_integrations_required": settings.data_boundary_mode == "customer_strict",
         },
@@ -281,7 +325,6 @@ def setup_status():
             "incident_context_adapter": settings.incident_context_adapter,
             "cloudwatch_configured": bool(settings.cloudwatch_log_group),
             "cloudwatch_logs_enabled": settings.incident_context_adapter == "cloudwatch" and bool(settings.cloudwatch_log_group),
-            "cloudwatch_log_group": settings.cloudwatch_log_group,
             "cloudwatch_query_limit": settings.cloudwatch_query_limit,
             "cloudwatch_query_lookback_minutes": settings.cloudwatch_query_lookback_minutes,
             "access_request_adapter": "local_approval",
@@ -369,71 +412,65 @@ def approvals(actor: Annotated[Actor, Depends(require_manager_or_admin)]) -> App
 
 @app.post("/approvals/{approval_id}/approve")
 def approve(approval_id: str, actor: Annotated[Actor, Depends(require_manager_or_admin)]):
-    try:
-        if actor.role != Role.admin and store.get_approval(approval_id).requester.team != actor.team:
-            raise PermissionError("approval_outside_team")
-        approval = store.decide_approval(approval_id, actor.user_id, actor.role, approved=True)
-    except PermissionError as exc:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
-    except KeyError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="approval_not_found") from exc
-
-    store.add_event(
-        AuditEvent(
-            request_id=approval.request_id,
-            actor=actor,
-            event_type="approval.granted",
-            summary="Manager approved scoped temporary access.",
-            metadata={
-                "approval_id": approval.approval_id,
-                "permission": approval.permission,
-                "decided_by": actor.user_id,
-                "decided_at": approval.decided_at.isoformat() if approval.decided_at else None,
-                "status": approval.status.value,
-            },
-            trace_id=current_trace_id(),
-        )
-    )
-    return approval
+    return _decide_approval(approval_id, actor, ApprovalStatus.approved)
 
 
 @app.post("/approvals/{approval_id}/deny")
 def deny(approval_id: str, actor: Annotated[Actor, Depends(require_manager_or_admin)]):
-    try:
-        if actor.role != Role.admin and store.get_approval(approval_id).requester.team != actor.team:
-            raise PermissionError("approval_outside_team")
-        approval = store.decide_approval(approval_id, actor.user_id, actor.role, approved=False)
-    except PermissionError as exc:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
-    except KeyError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="approval_not_found") from exc
+    return _decide_approval(approval_id, actor, ApprovalStatus.denied)
 
-    store.add_event(
-        AuditEvent(
-            request_id=approval.request_id,
-            actor=actor,
-            event_type="approval.denied",
-            summary="Manager denied scoped temporary access.",
-            metadata={
-                "approval_id": approval.approval_id,
-                "permission": approval.permission,
-                "decided_by": actor.user_id,
-                "decided_at": approval.decided_at.isoformat() if approval.decided_at else None,
-                "status": approval.status.value,
-            },
-            trace_id=current_trace_id(),
-        )
+
+def _decide_approval(approval_id: str, actor: Actor, decision: ApprovalStatus):
+    try:
+        approval = store.get_approval(approval_id)
+    except KeyError as exc:
+        raise HTTPException(404, "approval_not_found") from exc
+    if actor.role != Role.admin and approval.requester.team != actor.team:
+        raise HTTPException(403, "approval_outside_team")
+    if approval.requester.user_id == actor.user_id:
+        raise HTTPException(403, "independent_reviewer_required")
+    if approval.status != ApprovalStatus.pending:
+        raise HTTPException(409, "approval_already_decided")
+
+    approval.status = decision
+    approval.decided_by = actor.user_id
+    approval.decided_at = datetime.now(UTC)
+    event = AuditEvent(
+        request_id=approval.request_id,
+        actor=actor,
+        event_type="approval.granted" if decision == ApprovalStatus.approved else "approval.denied",
+        summary=f"Manager {decision.value} scoped temporary access.",
+        metadata={
+            "approval_id": approval.approval_id,
+            "permission": approval.permission,
+            "decided_by": actor.user_id,
+            "decided_at": approval.decided_at.isoformat(),
+            "status": decision.value,
+        },
+        trace_id=current_trace_id(),
     )
+    try:
+        store.save_decision(approval, event)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
     return approval
+
+
+def _can_reset_state() -> bool:
+    return (
+        settings.persona_issuer_enabled
+        and settings.data_boundary_mode == "evaluation"
+        and isinstance(store, DemoStore)
+        and store.db_path == ":memory:"
+        and not settings.enable_bedrock and not settings.enable_cost_explorer
+        and settings.incident_context_adapter == "local_fixture"
+        and settings.ticket_adapter in {"local", "jira"}  # Jira dispatch is blocked in chat.
+    )
 
 
 @app.post("/admin/reset")
 def reset_state(_actor: Annotated[Actor, Depends(require_admin)]):
-    if not settings.persona_issuer_enabled:
+    if not _can_reset_state():
         raise HTTPException(404, "evaluation_reset_disabled")
     store.reset()
     return {"status": "reset"}
@@ -441,7 +478,7 @@ def reset_state(_actor: Annotated[Actor, Depends(require_admin)]):
 
 @app.post("/admin/seed")
 def seed_state(_actor: Annotated[Actor, Depends(require_admin)]):
-    if not settings.persona_issuer_enabled:
+    if not _can_reset_state():
         raise HTTPException(404, "evaluation_seed_disabled")
     store.reset()
     seed_requests = [
@@ -492,12 +529,11 @@ def seed_state(_actor: Annotated[Actor, Depends(require_admin)]):
     return {"status": "seeded", "requests": len(seed_requests), "metrics": store.metrics()}
 
 
-def process_chat(request: ChatRequest, actor: Actor) -> ChatResponse:
+def process_chat(request: ChatRequest, actor: Actor, request_id: str | None = None) -> ChatResponse:
     with tracer.start_as_current_span("aegisdesk.chat") as span:
-        request_id = f"req-{uuid4().hex[:10]}"
+        request_id = request_id or f"req-{uuid4().hex}"
         trace_id = current_trace_id()
-        if trace_id == "trace-unavailable":
-            trace_id = f"trace-{uuid4().hex[:12]}"
+        incident_id = _incident_id_from_request(request)
         span.set_attribute("aegisdesk.request_id", request_id)
         span.set_attribute("aegisdesk.role", actor.role.value)
         span.set_attribute("aegisdesk.team", actor.team)
@@ -528,7 +564,11 @@ def process_chat(request: ChatRequest, actor: Actor) -> ChatResponse:
         except PolicyUnavailable as exc:
             raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
 
-        if quota.decision == "deny":
+        limit = quota.metadata.get("limit")
+        if quota.decision == "allow" and (type(limit) is not int or limit < 1):
+            raise HTTPException(503, "invalid_quota_policy")
+        current_quota_count = store.increment_quota(actor, limit) if quota.decision == "allow" else None
+        if current_quota_count is None:
             store.add_event(
                 AuditEvent(
                     request_id=request_id,
@@ -539,9 +579,9 @@ def process_chat(request: ChatRequest, actor: Actor) -> ChatResponse:
                     trace_id=trace_id,
                 )
             )
-            raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=quota.reason)
+            reason = quota.reason if quota.decision != "allow" else "daily_quota_exceeded"
+            raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=reason)
 
-        current_quota_count = store.increment_quota(actor)
         store.add_event(
             AuditEvent(
                 request_id=request_id,
@@ -608,7 +648,8 @@ def process_chat(request: ChatRequest, actor: Actor) -> ChatResponse:
             )
 
         intent = classify_intent(request.message)
-        clarification = assess_clarification(intent, request, actor)
+        details = request.model_copy(update={"message": redaction.redacted_text}) if intent == "temporary_read_only_access" else request
+        clarification = assess_clarification(intent, details, actor)
         knowledge_citations = retrieve_knowledge(intent, redaction.redacted_text)
         policy_input = {
             "actor": actor.model_dump(mode="json"),
@@ -650,7 +691,13 @@ def process_chat(request: ChatRequest, actor: Actor) -> ChatResponse:
         route = select_model_route(
             redaction,
             intent,
-            provider_override=model_policy.metadata.get("provider"),
+            provider_override=(
+                "bedrock" if policy.decision == model_policy.decision == "allow"
+                and model_policy.metadata.get("provider") == "bedrock"
+                and intent == "support_guidance" and clarification.status == "complete"
+                and not (redaction.secrets_detected or redaction.pii_detected)
+                else "local"
+            ),
             reason_override=model_policy.reason,
         )
         if route.provider == "bedrock" and settings.cloud_model_kill_switch:
@@ -769,8 +816,7 @@ def process_chat(request: ChatRequest, actor: Actor) -> ChatResponse:
             answer = build_clarification_answer(intent, clarification, policy.decision)
         bedrock_answer_used = False
 
-        incident_id = _incident_id_from_request(request)
-        if intent == "incident_triage" and incident_id:
+        if policy.decision == "allow" and intent == "incident_triage" and incident_id:
             incident_context = lookup_incident_context(
                 incident_id,
                 redaction.redacted_text,
@@ -781,8 +827,8 @@ def process_chat(request: ChatRequest, actor: Actor) -> ChatResponse:
                 AuditEvent(
                     request_id=request_id,
                     actor=actor,
-                    event_type="incident.context.loaded",
-                    summary=f"Read-only incident context loaded from {incident_context.source.replace('_', ' ')}.",
+                    event_type="incident.context.loaded" if tool_call.status == "allowed" else "incident.context.unavailable",
+                    summary=f"Read-only incident context: {incident_context.source.replace('_', ' ')}.",
                     metadata={
                         "tool": tool_call.name,
                         "status": tool_call.status,
@@ -813,7 +859,7 @@ def process_chat(request: ChatRequest, actor: Actor) -> ChatResponse:
             )
             answer = f"{answer}{summarize_knowledge_guidance(intent, knowledge_citations)}"
 
-        if policy.decision == "allow" and clarification.status == "complete":
+        if route.provider == "bedrock":
             try:
                 bedrock_answer, route = maybe_generate_with_bedrock(
                     route,
@@ -833,7 +879,7 @@ def process_chat(request: ChatRequest, actor: Actor) -> ChatResponse:
                         "model": "bedrock-unavailable-local-control-fallback",
                         "reason": "bedrock_unavailable_local_control_fallback",
                         "external_call": False,
-                        "estimated_cost_usd": 0.0008,
+                        "estimated_cost_usd": 0.0,
                     }
                 )
                 store.add_event(
@@ -870,7 +916,7 @@ def process_chat(request: ChatRequest, actor: Actor) -> ChatResponse:
         )
 
         try:
-            if intent == "create_ticket" and not clarification.blocks_tool_call:
+            if policy.decision == "allow" and intent == "create_ticket" and not clarification.blocks_tool_call:
                 tool_policy = policy_engine.evaluate_tool(actor.role, "ticket", "create_ticket")
                 if settings.ticket_adapter == "jira":
                     tool_call = ToolCall(name="ticket.create", status="blocked", policy=tool_policy, result={"status": "approval_required", "error": "use_incident_case_exact_action_approval"})
@@ -898,63 +944,29 @@ def process_chat(request: ChatRequest, actor: Actor) -> ChatResponse:
                 )
                 if tool_call.status == "allowed":
                     bedrock_answer_used = False
-                    ticket_label = "Evaluation fixture ticket" if tool_call.result.get("source") == "evaluation_fixture" else "Ticket"
-                    answer = (
-                        f"{ticket_label} {tool_call.result['ticket_id']} was created for {actor.team} with medium severity."
-                        f"{summarize_knowledge_guidance(intent, knowledge_citations)}"
-                    )
+                    if tool_call.result.get("source") == "evaluation_fixture":
+                        answer = "Evaluation preview only. No external ticket was created."
+                    else:
+                        answer = f"Ticket {tool_call.result['ticket_id']} was created for {actor.team} with medium severity."
+                    answer += summarize_knowledge_guidance(intent, knowledge_citations)
                 else:
                     bedrock_answer_used = False
                     adapter = str(tool_call.result.get("adapter") or "ticket adapter")
-                    answer = (
-                        f"Ticket creation did not complete through {adapter}. "
-                        "The request, policy decision, and failure details were captured in the audit trail."
-                        f"{summarize_knowledge_guidance(intent, knowledge_citations)}"
-                    )
+                    if tool_call.result.get("error") == "use_incident_case_exact_action_approval":
+                        answer = "Jira requires an incident and independent approval. No ticket was created in chat."
+                    else:
+                        answer = f"Ticket creation was not confirmed through {adapter}. Check the audit trail before retrying."
 
-            if intent == "production_admin_access" and not clarification.blocks_tool_call:
+            if policy.decision == "allow" and intent == "temporary_read_only_access" and not clarification.blocks_tool_call:
                 tool_policy = policy_engine.evaluate_tool(actor.role, "access", "request_temporary_read_only")
+                if tool_policy.decision != "approval_required":
+                    raise HTTPException(403, "access_request_not_authorized")
                 tool_call, approval = request_read_only_access(
                     request_id,
                     actor.user_id,
                     actor.role,
                     actor.team,
-                    "Safer alternative to denied production admin access request.",
-                    tool_policy,
-                )
-                tool_calls.append(tool_call)
-                store.add_approval(approval)
-                store.add_event(
-                    AuditEvent(
-                        request_id=request_id,
-                        actor=actor,
-                        event_type="approval.requested",
-                        summary="Temporary read-only access was sent for manager approval.",
-                        metadata={
-                            "approval_id": approval.approval_id,
-                            "resource": approval.resource,
-                            "permission": approval.permission,
-                            "requester": approval.requester.user_id,
-                            "status": approval.status.value,
-                        },
-                        trace_id=trace_id,
-                    )
-                )
-                bedrock_answer_used = False
-                answer = (
-                    "Production admin access was denied. A safer temporary read-only access request "
-                    f"was opened for manager approval: {approval.approval_id}."
-                    f"{summarize_knowledge_guidance(intent, knowledge_citations)}"
-                )
-
-            if intent == "temporary_read_only_access" and not clarification.blocks_tool_call:
-                tool_policy = policy_engine.evaluate_tool(actor.role, "access", "request_temporary_read_only")
-                tool_call, approval = request_read_only_access(
-                    request_id,
-                    actor.user_id,
-                    actor.role,
-                    actor.team,
-                    "Scoped temporary read-only production access request.",
+                    redaction.redacted_text,
                     tool_policy,
                 )
                 tool_calls.append(tool_call)
@@ -983,7 +995,7 @@ def process_chat(request: ChatRequest, actor: Actor) -> ChatResponse:
                 )
 
             if intent == "cost_investigation" and not clarification.blocks_tool_call:
-                tool_policy = policy_engine.evaluate_tool(actor.role, "cost", "view_summary")
+                tool_policy = policy_engine.evaluate_tool(actor.role, "cost", "view_summary") if policy.decision == "allow" else policy
                 cost_summary = None
                 if tool_policy.decision == "allow":
                     try:
@@ -992,7 +1004,7 @@ def process_chat(request: ChatRequest, actor: Actor) -> ChatResponse:
                         cost_summary = None
                 tool_call = lookup_cost_summary(tool_policy, cost_summary)
                 tool_calls.append(tool_call)
-                event_type = "tool.called" if tool_call.status == "allowed" else "approval.requested"
+                event_type = {"allowed": "tool.called", "blocked": "tool.blocked", "approval_required": "approval.requested"}[tool_call.status]
                 store.add_event(
                     AuditEvent(
                         request_id=request_id,
@@ -1010,13 +1022,12 @@ def process_chat(request: ChatRequest, actor: Actor) -> ChatResponse:
                 )
                 if tool_call.status == "allowed":
                     bedrock_answer_used = False
-                    source = tool_call.result.get("source", "cost_summary")
-                    total = tool_call.result.get("total_usd", 0)
-                    driver = tool_call.result.get("largest_driver", "unknown service")
-                    recommendation = str(tool_call.result.get("recommendation", "review cost drivers")).rstrip(".")
-                    cost_label = "Evaluation fixture cost summary" if source == "evaluation_fixture" else "AWS cost summary"
+                    total = tool_call.result["total_usd"]
+                    driver = tool_call.result["largest_driver"]
+                    recommendation = tool_call.result["recommendation"].rstrip(".")
+                    scope = tool_call.result["scope"]
                     answer = (
-                        f"{cost_label} from {source}: ${float(total):.2f} over the selected window. "
+                        f"AWS Cost Explorer ({scope}): ${total:.2f} over the last 7 complete UTC days. "
                         f"The largest driver is {driver}. Recommended control: {recommendation}."
                     )
                     answer = f"{answer}{summarize_knowledge_guidance(intent, knowledge_citations)}"
@@ -1255,7 +1266,7 @@ def build_answer_sources(
     sources.append(
         AnswerSource(
             kind="policy",
-            name="OPA/Rego policy decision",
+            name="Python policy decision" if policy_engine.mode == "python" else "OPA/Rego policy decision",
             detail=f"{policy.decision} from {policy.policy_name}: {policy.reason}.",
         )
     )
@@ -1296,7 +1307,7 @@ def build_answer_sources(
                     f"{incident_context.incident_id}; {len(incident_context.entries)} entries "
                     f"from {incident_context.log_group}."
                 ),
-                trusted=incident_context.source != "incident_context_unavailable" and len(incident_context.entries) > 0,
+                trusted=incident_context.source == "cloudwatch_logs" and bool(incident_context.entries),
             )
         )
 
@@ -1320,7 +1331,8 @@ def build_answer_sources(
         sources.append(
             AnswerSource(
                 kind="tool",
-                name=f"MCP tool: {tool_call.name}",
+                name=f"Tool: {tool_call.name}",
+                trusted=tool_call.status == "allowed",
                 detail=f"Tool status {tool_call.status}; policy reason {tool_call.policy.reason}.",
             )
         )
@@ -1362,12 +1374,12 @@ def build_trusted_source_score(
 
     if policy.decision == "allow":
         score += 15
-        rationale.append("OPA policy allowed the request.")
+        rationale.append("Policy allowed the request.")
     elif policy.decision == "approval_required":
         score += 8
-        rationale.append("OPA required human approval before the sensitive action can proceed.")
+        rationale.append("Policy required human approval before the sensitive action can proceed.")
     else:
-        rationale.append("OPA denied the requested action.")
+        rationale.append("Policy denied the requested action.")
 
     if sensitive_data_sent_externally:
         rationale.append("Sensitive data was detected on a request that attempted an external model route.")
@@ -1411,8 +1423,10 @@ def _source_freshness(knowledge_citations) -> str:
 
 def _incident_id_from_request(request: ChatRequest) -> str | None:
     context_incident_id = request.context.get("incident_id")
-    if context_incident_id:
-        return str(context_incident_id)
+    if context_incident_id is not None:
+        if not isinstance(context_incident_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:#-]{0,79}", context_incident_id):
+            raise HTTPException(422, "invalid_incident_id")
+        return context_incident_id
 
     match = re.search(r"\binc[-_ ]?(\d{3,})\b", request.message, re.IGNORECASE)
     if match:

@@ -83,6 +83,11 @@ jobs:
 
   api:
     runs-on: ubuntu-latest
+    services:
+      dynamodb:
+        image: amazon/dynamodb-local@sha256:6ada631ec7aa5fc83446855eb17233e3dad184fec47477e8140c6c569cfe0c86
+        ports:
+          - 8000:8000
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v6
@@ -94,13 +99,17 @@ jobs:
       - name: Check Python dependency compatibility
         working-directory: services/api
         run: python -m pip check
-      - name: Run API tests
+      - name: Run API tests against SQLite and DynamoDB Local
         working-directory: services/api
+        env:
+          TEST_DYNAMODB_PORT: "8000"
         run: pytest tests
       - name: Run API load smoke
         run: python scripts/smoke-load-api.py
       - name: Run control evals
         run: python evals/run_evals.py
+      - name: Verify local OpenTelemetry export
+        run: python scripts/smoke-trace.py
 
   security:
     runs-on: ubuntu-latest
@@ -118,7 +127,7 @@ jobs:
         run: python scripts/secret-scan.py
       - name: Audit web dependencies
         working-directory: apps/web
-        run: npm audit --audit-level=critical
+        run: npm audit --audit-level=high
 
   policy:
     runs-on: ubuntu-latest
@@ -165,6 +174,8 @@ jobs:
         run: terraform -chdir=infra/terraform init -backend=false
       - name: Validate Terraform
         run: terraform -chdir=infra/terraform validate
+      - name: Test deployment boundaries with mocked providers
+        run: terraform -chdir=infra/terraform test
 
   web:
     runs-on: ubuntu-latest
@@ -178,9 +189,6 @@ jobs:
       - name: Install web dependencies
         working-directory: apps/web
         run: npm ci
-      - name: Audit web dependencies
-        working-directory: apps/web
-        run: npm audit --audit-level=critical
       - name: Build web app
         working-directory: apps/web
         run: npm run build

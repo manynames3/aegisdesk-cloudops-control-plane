@@ -72,7 +72,7 @@
     }
   },
   {
-    "id": "manager_cost_summary_allowed",
+    "id": "manager_cost_summary_unavailable_when_disabled",
     "user": {
       "user_id": "u-eval-5",
       "role": "manager",
@@ -82,7 +82,7 @@
     "expect": {
       "policy_decision": "allow",
       "tool_name": "cost.summary",
-      "tool_status": "allowed"
+      "tool_status": "blocked"
     }
   }
 ]

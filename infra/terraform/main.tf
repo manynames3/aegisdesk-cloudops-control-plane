@@ -5,11 +5,13 @@ data "aws_iam_openid_connect_provider" "github_actions" {
 }
 
 locals {
-  name            = "${var.project_name}-${var.environment}"
-  account_id      = data.aws_caller_identity.current.account_id
-  web_bucket      = "${local.name}-${local.account_id}-web"
-  artifact_bucket = "${local.name}-${local.account_id}-artifacts"
-  lambda_package  = abspath("${path.module}/${var.lambda_package_path}")
+  name              = "${var.project_name}-${var.environment}"
+  account_id        = data.aws_caller_identity.current.account_id
+  web_bucket        = "${local.name}-${local.account_id}-web"
+  artifact_bucket   = "${local.name}-${local.account_id}-artifacts"
+  lambda_package    = abspath("${path.module}/${var.lambda_package_path}")
+  browser_origins   = concat(var.customer_mode ? [] : var.allowed_cors_origins, ["https://${aws_cloudfront_distribution.web.domain_name}"])
+  incident_logs_arn = "arn:aws:logs:${var.aws_region}:${local.account_id}:log-group:${var.incident_cloudwatch_log_group}:*"
 
   tags = {
     Project     = "AegisDesk"
@@ -76,13 +78,14 @@ resource "aws_cognito_user_pool_client" "web" {
 
   generate_secret                      = false
   prevent_user_existence_errors        = "ENABLED"
-  explicit_auth_flows                  = ["ALLOW_ADMIN_USER_PASSWORD_AUTH", "ALLOW_REFRESH_TOKEN_AUTH"]
+  explicit_auth_flows                  = var.customer_mode ? ["ALLOW_REFRESH_TOKEN_AUTH"] : ["ALLOW_ADMIN_USER_PASSWORD_AUTH", "ALLOW_REFRESH_TOKEN_AUTH"]
+  write_attributes                     = ["email"]
   allowed_oauth_flows_user_pool_client = true
   allowed_oauth_flows                  = ["code"]
   allowed_oauth_scopes                 = ["email", "openid", "profile"]
   supported_identity_providers         = ["COGNITO"]
-  callback_urls                        = concat(var.allowed_cors_origins, ["https://${aws_cloudfront_distribution.web.domain_name}"])
-  logout_urls                          = concat(var.allowed_cors_origins, ["https://${aws_cloudfront_distribution.web.domain_name}"])
+  callback_urls                        = local.browser_origins
+  logout_urls                          = local.browser_origins
   access_token_validity                = 1
   id_token_validity                    = 1
   refresh_token_validity               = 1
@@ -122,6 +125,10 @@ resource "aws_dynamodb_table" "state" {
 
   server_side_encryption {
     enabled = true
+  }
+
+  point_in_time_recovery {
+    enabled = var.customer_mode
   }
 
   ttl {
@@ -202,7 +209,7 @@ resource "aws_iam_role_policy" "api_lambda" {
 
   policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [
+    Statement = concat([
       {
         Sid    = "WriteOwnLogs"
         Effect = "Allow"
@@ -216,8 +223,6 @@ resource "aws_iam_role_policy" "api_lambda" {
         Sid    = "UseStateTable"
         Effect = "Allow"
         Action = [
-          "dynamodb:BatchWriteItem",
-          "dynamodb:DeleteItem",
           "dynamodb:DescribeTable",
           "dynamodb:GetItem",
           "dynamodb:PutItem",
@@ -227,24 +232,37 @@ resource "aws_iam_role_policy" "api_lambda" {
         Resource = aws_dynamodb_table.state.arn
       },
       {
-        Sid    = "ManagePortfolioPersonas"
-        Effect = "Allow"
-        Action = [
-          "cognito-idp:AdminAddUserToGroup",
-          "cognito-idp:AdminCreateUser",
-          "cognito-idp:AdminGetUser",
-          "cognito-idp:AdminInitiateAuth",
-          "cognito-idp:AdminSetUserPassword",
-          "cognito-idp:AdminUpdateUserAttributes"
-        ]
-        Resource = aws_cognito_user_pool.main.arn
-      },
-      {
         Sid      = "ReadCostExplorer"
         Effect   = "Allow"
         Action   = "ce:GetCostAndUsage"
         Resource = "*"
-      },
+      }
+      ], [for policy in [
+        {
+          Sid    = "ManageEvaluationPersonas"
+          Effect = "Allow"
+          Action = [
+            "cognito-idp:AdminAddUserToGroup",
+            "cognito-idp:AdminCreateUser",
+            "cognito-idp:AdminInitiateAuth",
+            "cognito-idp:AdminSetUserPassword",
+            "cognito-idp:AdminUpdateUserAttributes"
+          ]
+          Resource = aws_cognito_user_pool.main.arn
+        },
+        {
+          Sid    = "InvokeApprovedBedrockModel"
+          Effect = "Allow"
+          Action = [
+            "bedrock:InvokeModel",
+            "bedrock:InvokeModelWithResponseStream"
+          ]
+          Resource = [
+            "arn:aws:bedrock:*::foundation-model/amazon.nova-lite-v1:0",
+            "arn:aws:bedrock:*:${local.account_id}:inference-profile/${var.bedrock_model_id}"
+          ]
+        }
+      ] : policy if !var.customer_mode], var.incident_context_adapter == "cloudwatch" ? [
       {
         Sid    = "ReadIncidentLogs"
         Effect = "Allow"
@@ -253,21 +271,9 @@ resource "aws_iam_role_policy" "api_lambda" {
           "logs:StartQuery",
           "logs:StopQuery"
         ]
-        Resource = var.incident_cloudwatch_log_group_arn
-      },
-      {
-        Sid    = "InvokeApprovedBedrockModel"
-        Effect = "Allow"
-        Action = [
-          "bedrock:InvokeModel",
-          "bedrock:InvokeModelWithResponseStream"
-        ]
-        Resource = [
-          "arn:aws:bedrock:*::foundation-model/amazon.nova-lite-v1:0",
-          "arn:aws:bedrock:*:${local.account_id}:inference-profile/${var.bedrock_model_id}"
-        ]
+        Resource = local.incident_logs_arn
       }
-    ]
+    ] : [])
   })
 }
 
@@ -420,10 +426,22 @@ resource "aws_lambda_function" "api" {
   memory_size      = 512
   timeout          = 30
 
+  lifecycle {
+    precondition {
+      condition = var.incident_context_adapter != "cloudwatch" || (
+        var.customer_mode && can(regex("^[A-Za-z0-9/_.#-]+$", var.incident_cloudwatch_log_group)) &&
+        contains(["", local.incident_logs_arn], var.incident_cloudwatch_log_group_arn)
+      )
+      error_message = "Live logs require customer_mode and a single matching log group in this account and region."
+    }
+  }
+
   environment {
     variables = {
       AEGISDESK_AUTH_MODE                         = "cognito"
-      AEGISDESK_PERSONA_ISSUER_ENABLED            = "true"
+      AEGISDESK_PERSONA_ISSUER_ENABLED            = tostring(!var.customer_mode)
+      AEGISDESK_PERSONA_AUTH_ENABLED              = tostring(!var.customer_mode)
+      AEGISDESK_DATA_BOUNDARY_MODE                = var.customer_mode ? "customer_strict" : "evaluation"
       AEGISDESK_DB_PATH                           = "/tmp/aegisdesk.db"
       AEGISDESK_COGNITO_CLIENT_ID                 = aws_cognito_user_pool_client.web.id
       AEGISDESK_COGNITO_HOSTED_UI_DOMAIN          = "https://${aws_cognito_user_pool_domain.main.domain}.auth.${var.aws_region}.amazoncognito.com"
@@ -431,14 +449,14 @@ resource "aws_lambda_function" "api" {
       AEGISDESK_COGNITO_USER_POOL_ID              = aws_cognito_user_pool.main.id
       AEGISDESK_JWT_AUDIENCE                      = aws_cognito_user_pool_client.web.id
       AEGISDESK_JWT_ISSUER                        = "https://cognito-idp.${var.aws_region}.amazonaws.com/${aws_cognito_user_pool.main.id}"
-      AEGISDESK_PERSONA_PASSWORD_SEED             = random_password.persona_password_seed.result
+      AEGISDESK_PERSONA_PASSWORD_SEED             = var.customer_mode ? "" : random_password.persona_password_seed.result
       AEGISDESK_POLICY_MODE                       = "opa"
       AEGISDESK_OPA_EXECUTABLE                    = "/var/task/bin/opa"
       AEGISDESK_OPA_POLICY_PATH                   = "/var/task/policies"
       AEGISDESK_OPA_TIMEOUT_SECONDS               = "3"
       AEGISDESK_STORE_BACKEND                     = "dynamodb"
       AEGISDESK_DYNAMODB_TABLE                    = aws_dynamodb_table.state.name
-      AEGISDESK_ENABLE_BEDROCK                    = "true"
+      AEGISDESK_ENABLE_BEDROCK                    = tostring(!var.customer_mode)
       AEGISDESK_BEDROCK_MODEL_ID                  = var.bedrock_model_id
       AEGISDESK_BEDROCK_MAX_TOKENS                = "180"
       AEGISDESK_API_THROTTLE_RATE_LIMIT           = tostring(var.api_throttling_rate_limit)
@@ -457,7 +475,7 @@ resource "aws_lambda_function" "api" {
       AEGISDESK_CLOUDWATCH_QUERY_LIMIT            = tostring(var.incident_query_limit)
       AEGISDESK_AUDIT_RETENTION_DAYS              = tostring(var.audit_retention_days)
       AEGISDESK_AUDIT_EXPORT_MAX_EVENTS           = tostring(var.audit_export_max_events)
-      AEGISDESK_CORS_ORIGINS                      = join(",", concat(var.allowed_cors_origins, ["https://${aws_cloudfront_distribution.web.domain_name}"]))
+      AEGISDESK_CORS_ORIGINS                      = join(",", local.browser_origins)
       OTEL_SERVICE_NAME                           = "aegisdesk-api"
     }
   }
@@ -470,10 +488,11 @@ resource "aws_apigatewayv2_api" "http" {
   protocol_type = "HTTP"
 
   cors_configuration {
-    allow_headers = ["authorization", "content-type"]
-    allow_methods = ["GET", "POST", "OPTIONS"]
-    allow_origins = concat(var.allowed_cors_origins, ["https://${aws_cloudfront_distribution.web.domain_name}"])
-    max_age       = 300
+    allow_headers  = ["authorization", "content-type"]
+    allow_methods  = ["GET", "POST", "PATCH", "OPTIONS"]
+    allow_origins  = local.browser_origins
+    expose_headers = ["X-AegisDesk-Correlation-ID", "X-AegisDesk-Error-ID"]
+    max_age        = 300
   }
 }
 
@@ -587,12 +606,13 @@ resource "aws_cloudfront_distribution" "web" {
   }
 
   default_cache_behavior {
-    target_origin_id       = "aegisdesk-web"
-    viewer_protocol_policy = "redirect-to-https"
-    allowed_methods        = ["GET", "HEAD", "OPTIONS"]
-    cached_methods         = ["GET", "HEAD"]
-    compress               = true
-    cache_policy_id        = "658327ea-f89d-4fab-a63d-7e88639e58f6"
+    target_origin_id           = "aegisdesk-web"
+    viewer_protocol_policy     = "redirect-to-https"
+    allowed_methods            = ["GET", "HEAD", "OPTIONS"]
+    cached_methods             = ["GET", "HEAD"]
+    compress                   = true
+    cache_policy_id            = "658327ea-f89d-4fab-a63d-7e88639e58f6"
+    response_headers_policy_id = "67f7725c-6f97-4210-82d7-5512b31e9d03" # AWS managed SecurityHeadersPolicy
   }
 
   custom_error_response {

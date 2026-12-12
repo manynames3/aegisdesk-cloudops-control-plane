@@ -3,14 +3,19 @@ from __future__ import annotations
 import json
 import logging
 import subprocess
-from typing import Any
 from pathlib import Path
+from typing import Any
 
 import httpx
 from pydantic import ValidationError
 
 from .models import Actor, PolicyDecision, RedactionResult, Role
-from .policy import evaluate_chat_policy, evaluate_model_route, evaluate_quota_policy, evaluate_tool_policy
+from .policy import (
+    evaluate_chat_policy,
+    evaluate_model_route,
+    evaluate_quota_policy,
+    evaluate_tool_policy,
+)
 from .settings import get_settings
 
 logger = logging.getLogger("aegisdesk.policy")
@@ -40,24 +45,12 @@ class PolicyEngine:
         if self.mode == "python":
             return {"mode": self.mode, "ready": True}
 
-        if self.mode == "opa_subprocess":
-            executable = Path(self.settings.opa_executable_path)
-            policies = Path(self.settings.opa_policy_path)
-            return {
-                "mode": self.mode,
-                "ready": executable.exists() and policies.exists(),
-                "executable": str(executable),
-                "policy_path": str(policies),
-            }
-
-        if not self.settings.opa_url:
-            return {"mode": self.mode, "ready": False, "reason": "missing_opa_url"}
-
         try:
-            response = httpx.get(f"{self.settings.opa_url.rstrip('/')}/health", timeout=self.settings.opa_timeout_seconds)
-            return {"mode": self.mode, "ready": response.status_code == 200}
-        except httpx.HTTPError as exc:
-            return {"mode": "opa", "ready": False, "reason": exc.__class__.__name__}
+            # Exercise the loaded rule, not just a reachable sidecar or a file on disk.
+            decision = self.evaluate_tool(Role.employee, "access", "grant_production_admin")
+            return {"mode": self.mode, "ready": decision.decision == "deny"}
+        except PolicyUnavailable:
+            return {"mode": self.mode, "ready": False, "reason": "policy_probe_failed"}
 
     def evaluate_chat(self, actor: Actor, intent: str) -> PolicyDecision:
         if self.mode == "python":
@@ -165,11 +158,13 @@ class PolicyEngine:
 
     @staticmethod
     def _policy_decision(result: dict[str, Any], policy_name: str) -> PolicyDecision:
+        if not isinstance(result.get("reason"), str) or not result["reason"].strip() or "decision" not in result:
+            raise PolicyUnavailable("invalid_policy_response")
         metadata = {key: value for key, value in result.items() if key not in {"decision", "reason"}}
         try:
             return PolicyDecision(
-                decision=result.get("decision", "deny"),
-                reason=result.get("reason", "missing_policy_reason"),
+                decision=result["decision"],
+                reason=result["reason"],
                 policy_name=policy_name,
                 metadata=metadata,
             )

@@ -20,9 +20,9 @@ class ChatRequest(BaseModel):
 
 
 class Actor(BaseModel):
-    user_id: str
+    user_id: str = Field(min_length=1)
     role: Role
-    team: str
+    team: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 
 
 class RedactionFinding(BaseModel):
@@ -158,7 +158,7 @@ class ApprovalStatus(StrEnum):
 
 
 class ApprovalRequest(BaseModel):
-    approval_id: str = Field(default_factory=lambda: f"apr-{uuid4().hex[:8]}")
+    approval_id: str = Field(default_factory=lambda: f"apr-{uuid4().hex}")
     request_id: str
     requester: Actor
     resource: str
