@@ -9,6 +9,7 @@ This directory is the documentation packet for AegisDesk as a self-hosted CloudO
 | Understand the product quickly | [Product Positioning](product/positioning.md) |
 | Review engineering evidence quickly | [Technical Reviewer Guide](reviewer-guide.md) |
 | Evaluate buyer fit | [Buyer README](sales/buyer-readme.md) |
+| Run the stack and validation checks | [Engineering guide](engineering-guide.md) |
 | See the architecture | [Architecture Overview](architecture.md) |
 | Try governed MCP access | [AgentGate local release](integrations/agentgate.md) |
 | Review implemented integrations | [Integrations](integrations/README.md) |

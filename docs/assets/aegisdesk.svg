@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="360" viewBox="0 0 1200 360" role="img" aria-labelledby="title desc">
+  <title id="title">AegisDesk and AgentGate MCP</title>
+  <desc id="desc">Give agents evidence. Keep control of changes. Three request paths meet a policy gate that separates permitted reads, human review and denials.</desc>
+  <defs>
+    <linearGradient id="base" x2="1" y2=".4">
+      <stop stop-color="#0c1620"/><stop offset="1" stop-color="#0c2330"/>
+    </linearGradient>
+    <radialGradient id="glow">
+      <stop stop-color="#14b8a6" stop-opacity=".28"/><stop offset="1" stop-color="#14b8a6" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="plate" x1="0" x2=".8" y2="1">
+      <stop stop-color="#17545a"/><stop offset="1" stop-color="#102331"/>
+    </linearGradient>
+    <linearGradient id="in">
+      <stop stop-color="#62d6cc" stop-opacity="0"/><stop offset="1" stop-color="#62d6cc"/>
+    </linearGradient>
+    <pattern id="dots" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="12" cy="12" r="1.25" fill="#78b5bc" opacity=".32"/>
+    </pattern>
+    <clipPath id="frame"><rect width="1200" height="360" rx="22"/></clipPath>
+  </defs>
+  <g clip-path="url(#frame)">
+    <rect width="1200" height="360" fill="url(#base)"/>
+    <rect x="682" width="518" height="360" fill="url(#dots)"/>
+    <circle cx="904" cy="180" r="256" fill="url(#glow)"/>
+    <g font-family="Arial,Helvetica,sans-serif" fill="#f4fafa">
+      <path fill="#6be6d3" transform="translate(62 56) scale(.19)" d="M70 0H111L181 171H139L90.5 44L74.843 85H35.205L70 0ZM29.883 98H96.622L108.461 129H58.039L42 171H0L29.883 98Z"/>
+      <text x="110" y="84" font-size="32" letter-spacing="-1.2" font-weight="700">AegisDesk</text>
+      <path d="M292 58v31" stroke="#48757a" stroke-width="2"/>
+      <text x="318" y="82" font-size="24" font-weight="600" fill="#a1c7ce">AgentGate MCP</text>
+      <g font-weight="700" font-size="59" letter-spacing="-2.3">
+        <text x="60" y="186">Give agents evidence.</text>
+        <text x="60" y="258" fill="#72edda">Keep control of changes.</text>
+      </g>
+    </g>
+    <g fill="none" stroke-width="2.5">
+      <path d="M676 60h75q12 0 20 10l38 50q8 10 20 10h49M728 180h120M711 303h40q12 0 20-10l38-50q8-10 20-10h49" stroke="url(#in)"/>
+      <g stroke="#7eeadc" fill="#102f39">
+        <circle cx="771" cy="70" r="5"/><circle cx="804" cy="180" r="5"/><circle cx="771" cy="293" r="5"/>
+      </g>
+      <path d="M948 132h49q10 0 18-9l31-39q8-9 18-9h22" stroke="#64dec6"/>
+      <path d="M970 180h116" stroke="#ffc576" stroke-dasharray="6 6"/>
+      <path d="M940 228h57q10 0 18 9l31 39q8 9 18 9h22" stroke="#fd8f8d"/>
+      <path d="M907 70l90 49v58q0 76-90 121-90-45-90-121v-58Z" stroke="#56c7bb" opacity=".38" stroke-width="1.5"/>
+      <path d="M907 87l76 41v49q0 66-76 104-76-38-76-104v-49Z" fill="url(#plate)" stroke="#88f3df" stroke-width="3"/>
+      <path d="M872 176l24 24 46-50" stroke="#8cf6e1" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+      <g stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="1111" cy="75" r="25" stroke="#65e8ce" fill="#104341"/>
+        <path d="M1100 75l8 8 14-16" stroke="#65e8ce" stroke-width="4"/>
+        <circle cx="1111" cy="180" r="25" stroke="#ffc576" fill="#3b3330"/>
+        <path d="M1105 171v18m12-18v18" stroke="#ffc576" stroke-width="5"/>
+        <circle cx="1111" cy="285" r="25" stroke="#fd8f8d" fill="#402832"/>
+        <path d="M1103 277l16 16m0-16-16 16" stroke="#fd8f8d" stroke-width="4"/>
+      </g>
+    </g>
+  </g>
+</svg>

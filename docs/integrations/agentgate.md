@@ -32,27 +32,105 @@ npm run demo:agentgate
 1. Open [Approvals](http://127.0.0.1:3187). Select **reviewer.token** from the temporary directory printed by the launcher. On macOS, use Command-Shift-G in the file picker and paste the directory. This authenticates a local manager using an ephemeral signing key. The signing key is discarded before the servers start.
 2. Inspect the revision, binding, counts and critical evidence. The source policy blocks the change. You can still approve the simulation to understand the potential impact. Only the report can be generated.
 3. Select **Approve simulation**, then **Generate report**. Open **View request trace** to check which identity requested, approved and consumed it.
-4. In a second terminal, run the SDK client below against the same workspace. Replace the directory with the one printed by the launcher. Open **Audit explorer** to see denied calls as well as successes.
+4. [Run the SDK walkthrough](#run-the-sdk-walkthrough) or connect [Codex](#codex-cli) or [Claude Code](#claude-code).
+
+## Run the SDK walkthrough
+
+For the fastest test, keep the demo running and open a second terminal in the repository root. Replace the path below with the folder printed by the launcher. Keep the quotes.
 
 ```sh
 DEMO_DIR='/path/printed/by/launcher'
 services/mcp-tools/.venv/gateway/bin/python scripts/agentgate-client.py "$DEMO_DIR"
 ```
 
-The trusted launcher starts one SDK worker per role. On macOS this requires `sandbox-exec`. On Linux use a local Docker daemon with host networking. The container runs without host mounts or capabilities and shares the host network to reach loopback. This isolates credentials and files, while other host network services remain reachable. The worker verifies that it cannot read the reviewer token, metrics token, registry, database or agent token files before reading its one token from stdin. There is no unsandboxed fallback. Append `--role triage`, `--role release` or `--role audit` to run one role.
+You should see three tool lists and seven calls. Two denials are intentional. The payments triage agent cannot read `INC-PLATFORM` or request a simulation. The release worker then submits a separate simulation request. Refresh **Approvals** in the browser to see it.
 
-The walkthrough uses three short-lived client files. It reads one incident, verifies that a different team's incident is unavailable, inspects a review, demonstrates denied and permitted requests, then queries the audit trail. The client never reads the reviewer credential. The SDK release is pinned to 1.30.0. Local tests negotiated MCP 2025-11-25.
+The trusted launcher starts one worker per role using macOS `sandbox-exec` or a local Linux Docker daemon with host networking. The Linux worker runs without host mounts or capabilities. Other host network services remain reachable. Each worker checks that it cannot read the reviewer token, metrics token, registry, database or agent token files before accepting its one token from stdin. There is no unsandboxed fallback. Append `--role triage`, `--role release` or `--role audit` to run a single role.
 
-**Connect another client.** Configure Streamable HTTP at `http://127.0.0.1:9187/mcp` with one bearer value supplied via that client's secret mechanism. Keep reviewer credentials and the directory out of agent workspaces. For Codex, have an operator provision only the contents of `agents/triage.token` as `AGENTGATE_TRIAGE` in a separate restricted account. Run the following commands there. The sample sandbox applies only to the bundled SDK worker.
+## Connect a coding agent
+
+Use a **local CLI on the same computer** as the demo. AgentGate accepts Streamable HTTP at `http://127.0.0.1:9187/mcp`. It reads one bearer credential per request. Port `3187` serves the browser and `8187` serves the human review API. A remote cloud agent cannot reach your computer through its own loopback address.
+
+### Set up the triage credential
+
+Keep `npm run demo:agentgate` running. In a second terminal, set the following variable **before** starting Codex or Claude Code. Replace the example directory with the one printed by the launcher.
+
+```sh
+DEMO_DIR='/path/printed/by/launcher'
+export AGENTGATE_TRIAGE="$(cat "$DEMO_DIR/agents/triage.token")"
+unset DEMO_DIR
+```
+
+Use this shortcut only for a trusted client with fictional data. The launcher isolates its bundled SDK workers. It cannot isolate arbitrary shells or other apps running under your account. For an untrusted client, use a separate restricted OS account on the same host and supply only the triage value through its secret manager. Never share the operator directory, the reviewer file or the metrics credential. Keep token values out of prompts, source files and shell history.
+
+### Codex CLI
+
+[Set up the triage credential](#set-up-the-triage-credential) first. From that same terminal, register the server once, verify the configuration and start a new Codex session.
 
 ```sh
 codex mcp add agentgate --url http://127.0.0.1:9187/mcp --bearer-token-env-var AGENTGATE_TRIAGE
-# After the session
-codex mcp remove agentgate
-unset AGENTGATE_TRIAGE
+codex mcp get agentgate
+codex
 ```
 
-This uses local opaque tokens and a separate human API at port 8187. The preview [stdio tools](codex-mcp.md) remain separate. Do not give an untrusted agent a shell running as the operator. A local user with filesystem access can circumvent process-level credential separation.
+In Codex, enter `/mcp` and try the [sample prompts](#sample-prompts). The configuration stores the environment variable name. A GUI or a terminal that was already running may not have received the new value. [Codex MCP configuration](https://developers.openai.com/codex/mcp/)
+
+### Claude Code
+
+[Set up the triage credential](#set-up-the-triage-credential) first. Run this from the project where you want to use the server. Keep the single quotes around the header so your shell passes the variable reference to Claude Code.
+
+```sh
+claude mcp add --transport http --scope local agentgate http://127.0.0.1:9187/mcp --header 'Authorization: Bearer ${AGENTGATE_TRIAGE}'
+claude mcp get agentgate
+claude
+```
+
+Look for **Connected** in the status. Enter `/mcp` inside Claude Code to inspect the tools. [Claude Code MCP configuration](https://code.claude.com/docs/en/mcp)
+
+### Sample prompts
+
+> Use AgentGate's terraform_plan_summary and terraform_policy_check on review_demo. How many resources would change? Cite the rule IDs for public access and IAM risk. Which details are unavailable?
+
+Expect two creates, one replacement and critical risk. The stored decision is blocked. Look for `SEC-SG-001` and `SEC-IAM-001`. The tools return opaque resource references. They cannot recover raw addresses or apply a plan.
+
+> Use incident_evidence_lookup for INC-PAYMENTS. What is the severity, when was evidence checked, and how much evidence is available?
+
+Expect a high-severity incident with unavailable evidence and zero entries. An unavailable source cannot establish that the system is healthy.
+
+### Request a simulation and inspect the audit trail
+
+Triage sees three tools. For the other roles, return to the **operator terminal** in the repository root and use the isolated SDK launcher.
+
+```sh
+DEMO_DIR='/path/printed/by/launcher'
+PY=services/mcp-tools/.venv/gateway/bin/python
+"$PY" scripts/agentgate-client.py "$DEMO_DIR" --role release
+```
+
+Refresh [Approvals](http://127.0.0.1:3187), select the pending request, then choose **Approve simulation → Generate report → View request trace**. The release worker reuses its walkthrough key, so a retry returns the same request. The demo also seeds one separate request at startup.
+
+```sh
+"$PY" scripts/agentgate-client.py "$DEMO_DIR" --role triage
+"$PY" scripts/agentgate-client.py "$DEMO_DIR" --role audit
+```
+
+The audit example filters for blocked calls from the last hour. Use **Audit explorer** to see other outcomes. A simulation cannot change the Terraform policy decision.
+
+### Reconnect or disconnect
+
+- **Connection refused** — Check that the demo is running on this computer and the client URL ends in `/mcp` on port `9187`.
+- **401 or expired session** — Restart the demo if needed. Each launch rotates all credentials. Repeat the credential setup in your client terminal and relaunch the CLI. You can keep the server registration.
+- **Missing tools** — Check the [role table](#contracts). A triage credential cannot submit requests, approve them or search the audit log.
+- **Disconnect** — Exit the client, run the matching removal command below and unset the variable. Stop the demo with Ctrl-C in its original terminal.
+
+```sh
+# Codex
+codex mcp remove agentgate
+# Claude Code, from the same project
+claude mcp remove --scope local agentgate
+# In each terminal where you exported the token
+unset AGENTGATE_TRIAGE
+```
 
 ## Contracts
 
@@ -76,7 +154,7 @@ POST /mcp → validate bearer + envelope → typed arguments → OPA + scoped lo
 
 OPA checks both discovery and direct calls. A known allow and deny must succeed on startup. The gateway also checks the policy revision before evaluation. Editing policies requires restart. Missing OPA, malformed decisions and audit failures withhold protected data. Limits per minute are 30 calls/discoveries per subject and client, 120 per team, five submissions per subject, and 600 HTTP requests across the listener. The server caps concurrency at 32, input at 16 KiB and normal structured output below 28,000 encoded bytes to allow for a text copy. The demo uses a 500 ms OPA subprocess timeout and a five-second HTTP deadline. A dropped response never proves the request failed. Retry with the original idempotency key.
 
-The API registers the following routes only when `AGENTGATE_REVIEW_ENABLED=1` and public persona issuance is disabled. Reviewers need an explicit team, subject and environment entry in `AGENTGATE_REVIEW_GRANTS`, for example `{"payments":{"local-reviewer":["dev"]}}`. Missing grants deny access. Restart the reviewer API after editing grants. The queue, trace, dashboard and decisions use those grants and OPA. Authorized managers and admins can read the 50 most recent requests or one exact request, decide with `{version, action}` where action is approve or reject, and generate a simulated report with `{version}`.
+The API registers the following routes only when `AGENTGATE_REVIEW_ENABLED=1` and public persona issuance is disabled. Reviewers need an explicit team, subject and environment entry in `AGENTGATE_REVIEW_GRANTS`, for example `{"payments":{"local-reviewer":["dev"]}}`. Missing grants deny access. Restart the reviewer API after editing grants. The queue, trace, dashboard and decisions use those grants and OPA. Authorized managers and admins can read up to 50 requests ordered by expiry or one exact request, decide with `{version, action}` where action is approve or reject, and generate a simulated report with `{version}`.
 
 ```text
 GET  /agentgate/requests
@@ -121,6 +199,13 @@ prometheus --config.file="$DEMO_DIR/prometheus.yml" --storage.tsdb.path="$DEMO_D
 ```
 
 The loopback endpoint `GET /metrics` requires the separate bearer in `metrics.token`. For a standalone listener configure `AGENTGATE_METRICS_DIGEST` with the lowercase SHA-256 hex of the exact bearer. Scrapes cover the process across all teams. The exporter includes readiness, aggregate rejects, tool counters and latency histograms in seconds. Only tool and outcome labels are exported. Use the [alert rules](../../ops/agentgate/alerts.yml) to inspect unavailability, errors and throttling in Prometheus. Configure delivery separately if needed. Stop Prometheus before exiting the demo.
+
+## Operating limits
+
+- The queue displays 50 requests ordered by expiry. An older pending request can fall out of view. The human API can still retrieve it by exact ID while the workspace exists.
+- Readiness checks cover OPA and storage. A missing or malformed credential registry can return 401 while readiness remains green. For a persistent listener, check registry permissions and syntax and replace the file atomically.
+- Restarting the demo clears all records. A credential renewal that changes the requester grant can invalidate a pending review. Retries can have separate audit IDs even when the receipt is unchanged.
+- Treat the host and its administrators as trusted. The gateway has no hosted endpoint. See [ADR 013](../adrs/013-agentgate-mcp.md) for the deployment boundary.
 
 ## Verification and recovery
 
