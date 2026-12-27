@@ -83,6 +83,8 @@ class Gateway:
               environment TEXT, at REAL NOT NULL, subject TEXT NOT NULL, client TEXT NOT NULL,
               tool TEXT NOT NULL, outcome TEXT NOT NULL, reason TEXT NOT NULL, elapsed_ms INTEGER NOT NULL,
               trace_id TEXT NOT NULL, policy TEXT NOT NULL, resource TEXT);
+            CREATE TABLE IF NOT EXISTS ag_cursors (
+              token TEXT PRIMARY KEY,binding TEXT NOT NULL,at REAL,id TEXT,expires REAL);
             CREATE TABLE IF NOT EXISTS ag_budget (
               bucket TEXT, window INTEGER, used INTEGER, PRIMARY KEY(bucket,window));
             CREATE INDEX IF NOT EXISTS ag_team_time ON ag_events(team,at,id);

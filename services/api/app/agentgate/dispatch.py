@@ -6,7 +6,7 @@ from typing import Literal, NamedTuple
 from pydantic import Field, ValidationError
 
 from ..knowledge_base import DOCUMENTS
-from . import simulations, snapshots, telemetry
+from . import audit, simulations, snapshots, telemetry
 from .core import Blocked, Call, Contract, Environment, Identifier, digest
 
 
@@ -59,6 +59,12 @@ class Tool(NamedTuple):
 
 
 TOOLS = {
+    "audit_log_search": Tool(
+        "Search sanitized AgentGate events for your team in a 24-hour window.",
+        audit.Search,
+        audit.Page,
+        audit.search,
+    ),
     "approval_request_create": Tool(
         "Request independent review of a simulated change report. Never applies changes.",
         simulations.Create,

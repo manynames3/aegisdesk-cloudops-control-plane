@@ -391,3 +391,43 @@ def test_simulation_transitions(local, scenario, monkeypatch):
             assert (
                 db.execute("SELECT status FROM ag_requests").fetchone()[0] == "approved"
             )
+
+
+def test_audit_scope(live):
+    from app.agentgate.core import authenticate
+    from app.agentgate.dispatch import dispatch
+
+    url, gw, tokens = live
+    for who, team in [("triage", "alpha"), ("other", "beta")]:
+        dispatch(
+            gw,
+            authenticate(tokens[who]),
+            "incident_evidence_lookup",
+            {"incident_id": team},
+        )
+
+    async def query(session):
+        assert [t.name for t in (await session.list_tools()).tools] == [
+            "audit_log_search"
+        ]
+        end = int(time.time()) + 1
+        args = {
+            "from_utc": end - 60,
+            "to_utc": end,
+            "limit": 1,
+            "tool": "incident_evidence_lookup",
+        }
+        first = (await session.call_tool("audit_log_search", args)).structuredContent
+        assert first["events"][0]["outcome"] == "allowed"
+        assert first["events"][0]["resource"] == digest("alpha")[:16]
+        args["cursor"] = first["next_cursor"]
+        second = (await session.call_tool("audit_log_search", args)).structuredContent
+        assert second["next_cursor"] is None
+        assert (
+            await session.call_tool("audit_log_search", args | {"limit": 10})
+        ).isError
+        assert (
+            await session.call_tool("audit_log_search", args | {"from_utc": 0})
+        ).isError
+
+    asyncio.run(client(url, tokens["audit"], query))

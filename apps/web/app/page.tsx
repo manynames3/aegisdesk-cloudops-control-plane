@@ -30,6 +30,9 @@ import type { LucideIcon } from "lucide-react";
 import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { IncidentWorkspace } from "./incident-workspace";
 
+import { AgentGate } from "./agentgate";
+
+const AGENTGATE = process.env.NEXT_PUBLIC_AGENTGATE === "local";
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8000";
 const PRODUCT_MODE = process.env.NEXT_PUBLIC_AEGISDESK_MODE ?? "evaluation";
 const SHOW_EVALUATION_TOOLS = process.env.NEXT_PUBLIC_SHOW_EVALUATION_TOOLS !== "false" && PRODUCT_MODE !== "production";
@@ -372,7 +375,7 @@ const initialMetrics: MetricSummary = {
 };
 
 export default function Home() {
-  const [tab, setTab] = useState<Tab>("incidents");
+  const [tab, setTab] = useState<Tab>(AGENTGATE ? "approvals" : "incidents");
   const [role, setRole] = useState<Role>("employee");
   const [message, setMessage] = useState(prompts[0].text);
   const [messages, setMessages] = useState<Message[]>([]);
@@ -666,7 +669,7 @@ export default function Home() {
     setMessages([]);
     setMessage("");
     setHostedLogin(null);
-    setTab("incidents");
+    setTab(AGENTGATE ? "approvals" : "incidents");
     setAuthNotice("Signed out locally.");
     const logoutEndpoint = await getHostedLogoutEndpoint();
 
@@ -905,7 +908,7 @@ export default function Home() {
           <span>Access</span>
           {authActor ? (
             <div className="signedIdentity">
-              <strong>Cognito Hosted UI</strong>
+              <strong>{AGENTGATE ? "Local reviewer" : "Cognito Hosted UI"}</strong>
               <small>{authActor.user_id}</small>
               <small>{authActor.role} - {authActor.team}</small>
               <button onClick={signOut} type="button">
@@ -913,7 +916,7 @@ export default function Home() {
                 Sign out
               </button>
             </div>
-          ) : SHOW_EVALUATION_TOOLS ? (
+          ) : AGENTGATE ? <small>Use your local reviewer file in Approvals.</small> : SHOW_EVALUATION_TOOLS ? (
             <>
               <small className="identityHint">Evaluation access only. Use non-sensitive test data.</small>
               {setupStatus?.auth.cognito_configured && (
@@ -998,9 +1001,9 @@ export default function Home() {
                 Walkthrough
               </button>
             )}
-            <button className="iconButton" onClick={() => refreshData()} title="Refresh" type="button">
+            {!(AGENTGATE && tab === "approvals") && <button className="iconButton" onClick={() => refreshData()} title="Refresh" type="button">
               <RefreshCw size={18} />
-            </button>
+            </button>}
             {canManageState && (
               <>
                 <button className="secondary" onClick={() => changeEvaluationState("seed")} type="button">Seed data</button>
@@ -1097,9 +1100,20 @@ export default function Home() {
           </>
         )}
 
-        {["approvals", "governance", "evaluations"].includes(tab) && operationalError && <div role="alert" className="incidentError">{operationalError}</div>}
+        {AGENTGATE && tab === "approvals" && authReady && (
+          <AgentGate key={authActor?.user_id ?? "signed-out"} api={API_BASE} token={authToken} onLogin={async (token) => {
+            const response = await fetch(API_BASE + "/auth/me", {headers: {Authorization: "Bearer " + token}});
+            if (!response.ok) throw new Error();
+            const actor = await response.json() as AuthActor;
+            if (actor.role !== "manager" && actor.role !== "admin") throw new Error();
+            setAuthActor(actor);
+            setRole(actor.role);
+            setAuthToken(token);
+          }} />
+        )}
+        {!(AGENTGATE && tab === "approvals") && ["approvals", "governance", "evaluations"].includes(tab) && operationalError && <div role="alert" className="incidentError">{operationalError}</div>}
         {["approvals", "governance", "evaluations"].includes(tab) && operationalLoading && <p role="status">Loading operational data...</p>}
-        {tab === "approvals" && !operationalError && !operationalLoading && (
+        {!AGENTGATE && tab === "approvals" && !operationalError && !operationalLoading && (
           <section className="panel">
             <div className="sectionHeader">
               <h2>Approval Queue</h2>

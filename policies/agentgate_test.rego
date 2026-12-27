@@ -18,3 +18,8 @@ test_independent_review if {
 	decision.decision == "deny" with input as object.union(request, {"tool": "approve", "scope": "release", "role": "manager"})
 	decision.decision == "allow" with input as object.union(request, {"tool": "approve", "scope": "reviewer", "role": "manager"})
 }
+
+test_event_access if {
+	decision.decision == "allow" with input as object.union(request, {"scope": "audit", "role": "manager", "tool": "audit_log_search"})
+	decision.decision == "deny" with input as object.union(request, {"scope": "audit", "tool": "audit_log_search"})
+}

@@ -34,3 +34,10 @@ decision := {"decision": "allow", "reason": "human_review"} if {
 	input.role in {"manager", "admin"}
 	input.tool in {"review_queue", "approve", "reject", "simulate", "review_trace"}
 }
+
+decision := {"decision": "allow", "reason": "audit_read"} if {
+	eligible
+	input.scope == "audit"
+	input.role in {"manager", "admin"}
+	input.tool == "audit_log_search"
+}

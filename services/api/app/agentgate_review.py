@@ -7,7 +7,8 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import PositiveInt
 
-from .agentgate.core import Blocked, Contract, Gateway, Identifier
+from .agentgate.audit import Search, search
+from .agentgate.core import Call, Blocked, Contract, Gateway, Identifier
 from .agentgate.simulations import Human, find, transition, view
 from .auth import require_manager_or_admin
 from .models import Actor
@@ -74,5 +75,15 @@ def review_router():
     @router.post("/requests/{request_id}/simulate")
     def simulate(request_id: Identifier, body: Version, human: Reviewer):
         return transition(gw, human, request_id, body.version, "simulate")
+
+    @router.post("/trace")
+    def trace(body: Search, human: Reviewer):
+        if gw.authorize(human, "review_trace", "dev").decision != "allow":
+            raise HTTPException(403, "review_forbidden")
+        call = Call(gw, human, "review_trace")
+        page = search(call, body)
+        with gw.connection() as db:
+            call.record(db, "allowed", "read")
+        return page
 
     return router

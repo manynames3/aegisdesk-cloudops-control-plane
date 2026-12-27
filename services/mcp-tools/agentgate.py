@@ -183,6 +183,6 @@ if __name__ == "__main__":
         create_app(),
         limit_concurrency=32,
         host="127.0.0.1",
-        port=int(os.getenv("AGENTGATE_PORT", "8787")),
+        port=int(os.getenv("AGENTGATE_PORT", "9187")),
         access_log=False,
     )
