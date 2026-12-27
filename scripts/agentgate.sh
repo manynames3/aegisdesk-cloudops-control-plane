@@ -3,19 +3,14 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 # Keep the demo out of both the Lambda dependency tree and the stdio environment.
 base="$PWD/services/mcp-tools/.venv/gateway"
-mkdir -p "$base"
+mkdir -p "$(dirname "$base")"
 python_bin="${AGENTGATE_PYTHON:-python3.12}"
-if [[ ! -x "$base/bin/python" ]]; then
-  "$python_bin" -m venv "$base"
+if ! command -v "$python_bin" >/dev/null; then
+  echo "Python 3.12 is required. Set AGENTGATE_PYTHON to its executable." >&2
+  exit 1
 fi
+"$python_bin" -I scripts/agentgate-bootstrap.py "$base"
 py="$base/bin/python"
-req=(services/api/requirements.txt services/mcp-tools/requirements.txt)
-hash="$("$py" -c 'import sys,hashlib,pathlib;print(hashlib.sha256(b"".join(pathlib.Path(f).read_bytes() for f in sys.argv[1:])).hexdigest())' "${req[@]}")"
-if [[ ! -f "$base/installed" || "$(cat "$base/installed")" != "$hash" ]]; then
-  "$py" -m pip install --disable-pip-version-check -q -r "${req[0]}" -r "${req[1]}"
-  "$py" -m pip check
-  echo "$hash" > "$base/installed"
-fi
 
 case "$(uname -sm)" in
   'Darwin arm64') arch=darwin_arm64_static; sha=d65de832256647076d82621ca46303dd562ffd288e155a12952eee736b16ef45 ;;

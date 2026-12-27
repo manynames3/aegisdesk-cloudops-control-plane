@@ -18,6 +18,19 @@ from mcp.client.streamable_http import streamable_http_client
 def local(tmp_path, monkeypatch):
     monkeypatch.setenv("AEGISDESK_DB_PATH", str(tmp_path / "gateway.db"))
     monkeypatch.setenv("AEGISDESK_POLICY_MODE", "opa_subprocess")
+    monkeypatch.setenv(
+        "AGENTGATE_REVIEW_GRANTS",
+        json.dumps(
+            {
+                "alpha": {
+                    "reviewer": ["dev"],
+                    "release": ["dev"],
+                    "operator": ["prod"],
+                },
+                "beta": {"reviewer": ["dev"]},
+            }
+        ),
+    )
     monkeypatch.setenv("AGENTGATE_REGISTRY", str(tmp_path / "grants"))
     grants, tokens = {}, {}
     for account in ["triage", "release", "audit", "other"]:
@@ -79,7 +92,7 @@ async def client(url, token, check):
         streamable_http_client(url, http_client=http) as (read, write, _),
         ClientSession(read, write) as session,
     ):
-        await session.initialize()
+        assert (await session.initialize()).serverInfo.version == "1.0.0"
         await check(session)
 
 
@@ -174,14 +187,14 @@ def test_audit_failure(local, monkeypatch):
         )
 
 
-def seed(gateway):
+def seed(gateway, **overrides):
     from pathlib import Path
 
     from app.agentgate.snapshots import ingest
 
     s = json.loads(Path("evals/agentgate/review.json").read_text())
     s["completed_at"] = int(time.time())
-    payload = json.dumps(s)
+    payload = json.dumps(s | overrides)
     return ingest(gateway, payload, digest(payload), {"fictional": "alpha"})
 
 
@@ -283,6 +296,19 @@ def test_simulation_http(live):
 
     asyncio.run(client(url, tokens["release"], submit))
     assert receipts[0] == receipts[1] and receipts[0]["status"] == "pending"
+    from app.agentgate.core import authenticate
+    from app.agentgate.dispatch import dispatch
+
+    seed(gw, environment="prod", review_id="production")
+    prod = authenticate(tokens["release"]).model_copy(
+        update={"environments": ("prod",)}
+    )
+    other = dispatch(
+        gw,
+        prod,
+        "approval_request_create",
+        request_args() | {"review_id": "production", "idempotency_key": "prod"},
+    )
     api = FastAPI()
     api.include_router(review_router())
     path = "/agentgate/requests/" + receipts[0]["request_id"]
@@ -299,7 +325,40 @@ def test_simulation_http(live):
             == 401
         )
         assert http.get(path, headers=headers(team="beta")).status_code == 404
+        prod_path = "/agentgate/requests/" + other["request_id"]
+        assert http.get(prod_path, headers=headers("operator")).status_code == 200
+        assert http.get(prod_path, headers=headers()).status_code == 404
+        assert (
+            other["request_id"]
+            not in http.get("/agentgate/requests", headers=headers()).text
+        )
+        assert (
+            http.get("/agentgate/health", headers=headers("operator")).json()["calls"]
+            == 1
+        )
+        assert http.get("/agentgate/health", headers=headers()).json()["calls"] == 2
+        assert (
+            http.get("/agentgate/health", headers=headers("absent")).status_code == 403
+        )
+        assert http.get(path, headers=headers("absent")).status_code == 403
+        for url in ("/agentgate/requests", path):
+            response = http.get(url, headers=headers("operator"))
+            assert response.status_code == (404 if url == path else 200)
+            assert receipts[0]["request_id"] not in response.text
         body = {"version": 1, "action": "approve"}
+        assert (
+            http.post(
+                path + "/decision", headers=headers("operator"), json=body
+            ).status_code
+            == 404
+        )
+        end = int(time.time()) + 1
+        trace = http.post(
+            "/agentgate/trace",
+            headers=headers("operator"),
+            json={"from_utc": end - 100, "to_utc": end},
+        )
+        assert trace.status_code == 200 and receipts[0]["request_id"] not in trace.text
         assert (
             http.post(
                 path + "/decision", headers=headers("release"), json=body
@@ -360,7 +419,11 @@ def test_simulation_transitions(local, scenario, monkeypatch):
         "request_id"
     ]
     actor = Human(
-        subject="other", team="alpha", role="manager", expires=int(time.time()) + 300
+        subject="other",
+        team="alpha",
+        role="manager",
+        environments=("dev",),
+        expires=int(time.time()) + 300,
     )
     decision = transition(
         gw, actor, rid, 1, "reject" if scenario == "reject" else "approve"
@@ -646,3 +709,172 @@ def test_policy_deadline_and_restart(local, monkeypatch):
     monkeypatch.setenv("AEGISDESK_OPA_TIMEOUT_SECONDS", "0.000001")
     with pytest.raises(Blocked, match="service_unavailable"):
         dispatch(Gateway(), p, "terraform_plan_summary", {"review_id": "review_demo"})
+
+
+def test_cursor_bound_to_grants_and_filter(local, monkeypatch):
+    from app.agentgate.audit import Search, search
+    from app.agentgate.core import Blocked, Call, authenticate
+
+    gw, tokens = local
+    p = authenticate(tokens["audit"])
+    end = int(time.time()) + 1
+    args = Search(from_utc=end - 60, to_utc=end, limit=1)
+    call = Call(gw, p, "audit_log_search")
+    with gw.connection() as db:
+        call.record(db, "started", "received")
+        call.record(db, "allowed", "read")
+    cursor = search(call, args).next_cursor
+    assert cursor
+    next_page = args.model_copy(update={"cursor": cursor})
+    for change in [
+        {"team": "beta"},
+        {"environments": ("prod",)},
+        {"subject": "someone"},
+    ]:
+        with pytest.raises(Blocked, match="invalid_cursor"):
+            search(Call(gw, p.model_copy(update=change), call.tool), next_page)
+    renewed = Call(gw, p.model_copy(update={"expires": p.expires + 10}), call.tool)
+    assert search(renewed, next_page).events[0].outcome == "started"
+    monkeypatch.setattr(time, "time", lambda: end + 301)
+    with pytest.raises(Blocked, match="invalid_cursor"):
+        search(renewed, next_page)
+
+
+def test_duplicate_event_id_preserves_original(local, monkeypatch):
+    import sqlite3
+    from uuid import uuid4
+
+    from app.agentgate import core
+
+    gw, tokens = local
+    call = core.Call(gw, core.authenticate(tokens["audit"]), "audit_log_search")
+    fixed = uuid4()
+    monkeypatch.setattr(core, "uuid4", lambda: fixed)
+    with gw.connection() as db:
+        call.record(db, "blocked", "rate_limited")
+    with pytest.raises(sqlite3.IntegrityError), gw.connection() as db:
+        call.record(db, "allowed", "read")
+    with gw.connection() as db:
+        assert [r[0] for r in db.execute("SELECT outcome FROM ag_events")] == [
+            "blocked"
+        ]
+
+
+def test_sustained_concurrent_quota_windows(local, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from app.agentgate.core import Blocked, authenticate
+
+    gw, tokens = local
+    p = authenticate(tokens["triage"])
+    beta = authenticate(tokens["other"])
+    start = int(time.time())
+
+    def attempt(i):
+        try:
+            gw.charge(
+                p.model_copy(update={"subject": f"client_{i % 6}"}),
+                "incident_evidence_lookup",
+            )
+            return True
+        except Blocked as exc:
+            assert str(exc) == "rate_limited"
+            return False
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for i in range(3):
+            monkeypatch.setattr(time, "time", lambda now=start + i * 60: now)
+            assert sum(pool.map(attempt, range(210))) == 120
+            gw.charge(beta, "incident_evidence_lookup")
+    with gw.connection() as db:
+        assert (
+            db.execute("SELECT COUNT(DISTINCT window) FROM ag_budget").fetchone()[0]
+            == 2
+        )
+        assert (
+            db.execute(
+                "SELECT MAX(used) FROM ag_budget WHERE bucket NOT LIKE 'team:%'"
+            ).fetchone()[0]
+            <= 30
+        )
+
+
+def test_interrupted_upload_and_metrics(live, monkeypatch):
+    from app.agentgate.core import authenticate
+    from app.agentgate.dispatch import dispatch
+
+    url, gw, tokens = live
+    metrics = url.removesuffix("mcp") + "metrics"
+    key = secrets.token_urlsafe(40)
+    monkeypatch.setenv("AGENTGATE_METRICS_DIGEST", digest(key))
+    with httpx.Client(trust_env=False) as http:
+        assert http.get(metrics).status_code == 401
+        assert (
+            http.get(
+                metrics, headers={"Authorization": "Bearer " + tokens["audit"]}
+            ).status_code
+            == 401
+        )
+        http.headers["Authorization"] = "Bearer " + key
+
+        def rejected():
+            return sum(
+                int(line.split()[-1])
+                for line in http.get(metrics).text.splitlines()
+                if line.startswith("agentgate_rejected_total ")
+            )
+
+        baseline = rejected()
+        host = httpx.URL(url)
+        with socket.create_connection((host.host, host.port), timeout=2) as sock:
+            sock.sendall(
+                (
+                    f"POST /mcp HTTP/1.1\r\nHost: {host.netloc.decode()}\r\nAuthorization: Bearer {tokens['triage']}\r\nContent-Length: 100\r\n\r\n"
+                    + '{"method":'
+                ).encode()
+            )
+            sock.shutdown(socket.SHUT_WR)
+        for _ in range(20):
+            if rejected() > baseline:
+                break
+            time.sleep(0.025)
+        assert rejected() > baseline
+        with gw.connection() as db:
+            assert not db.execute("SELECT 1 FROM ag_events").fetchone()
+        dispatch(
+            gw,
+            authenticate(tokens["triage"]),
+            "incident_evidence_lookup",
+            {"incident_id": "alpha"},
+        )
+        out = http.get(metrics)
+        assert out.status_code == 200 and out.headers["cache-control"] == "no-store"
+        assert "agentgate_ready 1" in out.text and "agentgate_calls_total{" in out.text
+        assert 'le="+Inf"' in out.text and "agentgate_duration_seconds_count" in out.text
+        assert all(
+            v not in out.text
+            for v in (*tokens.values(), key, "alpha", "CANARY", digest("triage")[:16])
+        )
+        monkeypatch.setattr(Gateway, "ready", lambda self: False)
+        assert "agentgate_ready 0" in http.get(metrics).text
+
+
+def test_dashboard_alerts_scoped(local):
+    from app.agentgate.audit import health
+    from app.agentgate.core import Call, authenticate
+
+    gw, tokens = local
+    p = authenticate(tokens["audit"])
+    with gw.connection() as db:
+        for reason in ["rate_limited"] * 3 + ["service_unavailable"]:
+            call = Call(gw, p, "incident_evidence_lookup")
+            call.record(db, "started", "received")
+            call.environment = "dev"
+            call.started -= 2.1
+            call.record(db, "blocked", reason)
+    visible = health(gw, p)
+    assert len(visible["alerts"]) == 3 and visible["throttled"] == 3
+    assert visible["calls"] == visible["blocked"] == sum(visible["series"]) == 4
+    for change in [{"team": "beta"}, {"environments": ("prod",)}]:
+        other = health(gw, p.model_copy(update=change))
+        assert not other["alerts"] and other["calls"] == 0

@@ -40,6 +40,52 @@ type Event = {
 };
 type Page = { events: Event[]; next_cursor: string | null };
 
+type Health = {
+  series: number[];
+  calls: number;
+  blocked: number;
+  peak_ms: number;
+  throttled: number;
+  alerts: string[];
+  updated: number;
+};
+
+function Activity({request}: {request: (path: string) => Promise<Health>}) {
+  const [data, setData] = useState<Health | null>();
+  useEffect(() => {
+    let active = true;
+    let timer: ReturnType<typeof setTimeout>;
+    async function update() {
+      const result = await request("health").catch(() => null);
+      if (!active) return;
+      setData(result);
+      timer = setTimeout(update, 15000);
+    }
+    void update();
+    return () => {active = false; clearTimeout(timer);};
+  }, [request]);
+  if (data === undefined) return <p role="status">Loading gateway activity…</p>;
+  if (!data) return <p role="alert">Gateway activity unavailable. Retrying in 15 seconds.</p>;
+  const max = Math.max(...data.series, 1);
+  return <section aria-label="Gateway activity" className={styles.activity}>
+    <header><h3>Gateway activity · Last 15 minutes</h3>
+      <small>All visible requests · {new Date(data.updated * 1000).toLocaleTimeString()}</small>
+    </header>
+    <div>
+      <dl className={styles.counts}>
+        <div><dt>Calls</dt><dd>{data.calls}</dd></div>
+        <div><dt>Blocked</dt><dd>{data.blocked}</dd></div>
+        <div><dt>Throttled</dt><dd>{data.throttled}</dd></div>
+        <div><dt>Peak latency</dt><dd>{data.peak_ms} ms</dd></div>
+      </dl>
+      <div className={styles.bars} role="img" aria-label={"Calls per minute, oldest first. " + data.series.join(", ")}>
+        {data.series.map((n,i) => <span key={i} title={n+" calls"} style={{height: Math.max(5, n*100/max)+"%", opacity:n?1:0.25}}/>)}
+      </div>
+    </div>
+    {data.alerts.map(alert => <p role="alert" key={alert}>{alert}</p>)}
+  </section>;
+}
+
 const labels: Record<string, string> = {
   "SEC-SG-001": "Public ingress on a sensitive port",
   "SEC-IAM-001": "Broad IAM permissions",
@@ -64,7 +110,7 @@ export function AgentGate({api, token, onLogin}: Props) {
   const [query, setQuery] = useState({ request_id: "", to_utc: 0 });
   const request = useCallback(async (path: string, body?: object) => {
     const response = await fetch(api + "/agentgate/" + path, {
-      method: body ? "POST" : "GET", cache:"no-store",
+      method: body ? "POST" : "GET", cache:"no-store", signal: AbortSignal.timeout(10000),
       headers: {Authorization: "Bearer " + token, "Content-Type": "application/json"},
       body: body ? JSON.stringify(body) : undefined
     });
@@ -127,6 +173,7 @@ export function AgentGate({api, token, onLogin}: Props) {
         try { if (file.size > 8192) throw new Error(); await onLogin((await file.text()).trim()); }
         catch { setError("Choose a valid, unexpired reviewer credential."); }
       }}/></div> : trace ? <>
+      <Activity request={request}/>
       <form className={styles.search} onSubmit={e => {e.preventDefault(); void showTrace(String(new FormData(e.currentTarget).get("request_id")).trim());}}>
         <input key={query.request_id} aria-label="Request ID" name="request_id" defaultValue={query.request_id} placeholder="All request IDs"/>
         <button disabled={busy}>Search last 24 hours</button>

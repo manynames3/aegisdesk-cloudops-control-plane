@@ -183,6 +183,10 @@ jobs:
           python -m venv tmp/tg-env
           tmp/tg-env/bin/python -m pip install -r tmp/terragate/apps/api/requirements.txt
           tmp/tg-env/bin/python evals/agentgate/terragate.py tmp/terragate
+      - name: Simulate an interrupted first install
+        run: |
+          mkdir -p services/mcp-tools/.venv/gateway/bin
+          ln -s /usr/bin/false services/mcp-tools/.venv/gateway/bin/python
       - name: Check MCP controls against generated evidence
         env:
           AGENTGATE_INTEGRATION: tmp/terragate-eval/risk.json
@@ -205,6 +209,18 @@ jobs:
           dir=$(sed -n 's/^Local reviewer and agent credential files (one hour): //p' tmp/demo.log)
           services/mcp-tools/.venv/gateway/bin/python scripts/agentgate-client.py "$dir"
           node apps/web/tests/agentgate-smoke.cjs "$dir"
+          printf 'header = "Authorization: Bearer %s"\n' "$(cat "$dir/metrics.token")" |
+            curl --config - -fsS http://127.0.0.1:9187/metrics > tmp/metrics.txt
+          grep -q '^agentgate_ready 1$' tmp/metrics.txt
+          grep -q '^agentgate_duration_seconds_bucket' tmp/metrics.txt
+      - name: Validate Prometheus export and exercise alert rules
+        run: |
+          promtool() {
+            docker run -i --rm -v "$PWD/ops/agentgate:/ops:ro" -w /ops --entrypoint=/bin/promtool prom/prometheus:v3.5.0 "$@"
+          }
+          promtool check config prometheus.yml
+          promtool test rules alerts.test.yml
+          promtool check metrics < tmp/metrics.txt
 
   infra:
     runs-on: ubuntu-latest

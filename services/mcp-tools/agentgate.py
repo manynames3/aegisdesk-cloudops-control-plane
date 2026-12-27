@@ -1,6 +1,7 @@
 """Local governed listener. Never import the preview server or the dispatch API."""
 
 import asyncio
+import hmac
 import json
 import os
 import re
@@ -10,21 +11,21 @@ from contextlib import asynccontextmanager
 import anyio
 import uvicorn
 from app.agentgate import telemetry
-from app.agentgate.core import Blocked, Gateway, authenticate
+from app.agentgate.core import Blocked, Gateway, authenticate, digest
 from app.agentgate.dispatch import TOOLS, dispatch, visible
 from mcp import types
 from mcp.server.lowlevel import Server
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.applications import Starlette
-from starlette.requests import Request
-from starlette.responses import JSONResponse
+from starlette.requests import ClientDisconnect, Request
+from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
 
 def create_app():
     gateway = Gateway()
-    server = Server("agentgate")
+    server = Server("agentgate", version="1.0.0")
     manager = StreamableHTTPSessionManager(
         app=server,
         stateless=True,
@@ -98,6 +99,9 @@ def create_app():
             try:
                 async with asyncio.timeout(5):
                     await self.accept(scope, receive, respond)
+            except ClientDisconnect:
+                telemetry.rejected.add(1)
+                return
             except TimeoutError:
                 telemetry.rejected.add(1)
                 if started:
@@ -188,7 +192,30 @@ def create_app():
         async with manager.run():
             yield
 
-    return Starlette(routes=[Route("/mcp", Endpoint())], lifespan=lifespan)
+    async def metrics(request: Request):
+        verifier = os.environ.get("AGENTGATE_METRICS_DIGEST")
+        auth = request.headers.getlist("authorization")
+        if (
+            not verifier
+            or len(auth) != 1
+            or not auth[0].startswith("Bearer ")
+            or not hmac.compare_digest(digest(auth[0][7:]), verifier)
+        ):
+            return Response(status_code=401)
+        try:
+            ready = await anyio.to_thread.run_sync(gateway.ready)
+        except Exception:  # noqa: BLE001 - expose only the readiness bit
+            ready = False
+        return Response(
+            telemetry.exposition(ready),
+            media_type="text/plain; version=0.0.4",
+            headers={"Cache-Control": "no-store"},
+        )
+
+    return Starlette(
+        routes=[Route("/mcp", Endpoint()), Route("/metrics", metrics, methods=["GET"])],
+        lifespan=lifespan,
+    )
 
 
 if __name__ == "__main__":

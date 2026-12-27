@@ -8,13 +8,12 @@ from typing import Literal
 
 from pydantic import PositiveInt
 
-from .core import Blocked, Call, Contract, Environment, Identifier, Principal, digest
+from .core import Blocked, Call, Contract, Identifier, Principal, digest
 from .snapshots import MAX_AGE, Review, Snapshot, load_current
 
 
 class Human(Principal):
     scope: Literal["reviewer"] = "reviewer"
-    environments: tuple[Environment, ...] = ("dev", "staging", "prod")
     client: Identifier = "review-ui"
 
 
@@ -148,6 +147,9 @@ def invalidate(gateway, db, team, review_id):
             team=team,
             expires=int(time.time()) + 1,
             client="operator",
+            environments=(
+                Binding.model_validate_json(row["payload"]).review.environment,
+            ),
         )
         event(gateway, db, row, importer, "invalidated", "revision_changed")
 
@@ -179,7 +181,9 @@ def view(row, gw):
 
 def find(db, human, request_id):
     row = db.execute(
-        "SELECT * FROM ag_requests WHERE team=? AND id=?", (human.team, request_id)
+        """SELECT * FROM ag_requests WHERE team=? AND id=?
+        AND json_extract(payload,'$.review.environment') IN (SELECT value FROM json_each(?))""",
+        (human.team, request_id, json.dumps(human.environments)),
     ).fetchone()
     if not row:
         raise Blocked("resource_unavailable")

@@ -1,0 +1,33 @@
+rule_files: [alerts.yml]
+evaluation_interval: 15s
+tests:
+  - interval: 15s
+    input_series:
+      - series: 'up{job="agentgate"}'
+        values: '1 0 0 0'
+      - series: 'agentgate_calls_total{job="agentgate",outcome="rate_limited"}'
+        values: '0 1 2 3'
+      - series: 'agentgate_calls_total{job="agentgate",outcome="service_unavailable"}'
+        values: '0 0 0 1'
+    alert_rule_test:
+      - eval_time: 30s
+        alertname: AgentGateUnavailable
+        exp_alerts: []
+      - eval_time: 45s
+        alertname: AgentGateUnavailable
+        exp_alerts:
+          - exp_labels: {job: agentgate, severity: critical}
+            exp_annotations:
+              summary: Check the listener, metrics credential, policy revision and SQLite availability.
+      - eval_time: 45s
+        alertname: AgentGateErrors
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: AgentGate could not process a request. Inspect the correlated audit events.
+      - eval_time: 45s
+        alertname: AgentGateThrottling
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: Check per-client and team call budgets.

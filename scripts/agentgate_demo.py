@@ -21,10 +21,14 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 
 
 def seed(root):
+    server = root / "server"
+    agents = root / "agents"
+    agents.mkdir(mode=0o700)
+    server.mkdir(mode=0o700)
     private = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     os.environ.update(
-        AEGISDESK_DB_PATH=str(root / "demo.db"),
-        AGENTGATE_REGISTRY=str(root / "registry.json"),
+        AEGISDESK_DB_PATH=str(server / "demo.db"),
+        AGENTGATE_REGISTRY=str(server / "registry.json"),
         AEGISDESK_AUTH_MODE="jwks",
         AEGISDESK_JWT_AUDIENCE="local-review-api",
         AEGISDESK_PERSONA_ISSUER_ENABLED="false",
@@ -46,10 +50,13 @@ def seed(root):
     del os.environ["AEGISDESK_JWKS_PRIVATE_KEY_PEM"]
     (root / "reviewer.token").write_text(token)
     now = int(time.time())
+    metrics_token = secrets.token_urlsafe(40)
+    (root / "metrics.token").write_text(metrics_token)
+    os.environ["AGENTGATE_METRICS_DIGEST"] = digest(metrics_token)
     grants = {}
     for name in ("triage", "release", "audit", "other"):
         token = secrets.token_urlsafe(40)
-        (root / (name + ".token")).write_text(token)
+        (agents / (name + ".token")).write_text(token)
         grants[digest(token)] = {
             "subject": name + "-user",
             "team": "platform" if name == "other" else "payments",
@@ -59,7 +66,7 @@ def seed(root):
             "role": "manager" if name == "audit" else "employee",
             "expires": now + 3600,
         }
-    (root / "registry.json").write_text(json.dumps(grants))
+    (server / "registry.json").write_text(json.dumps(grants))
     gw = Gateway()
     fixture = json.loads(Path("evals/agentgate/review.json").read_text())
     fixture["completed_at"] = now - 60
@@ -95,7 +102,7 @@ def seed(root):
             },
             0,
         )
-    release = authenticate((root / "release.token").read_text())
+    release = authenticate((agents / "release.token").read_text())
     dispatch(
         gw,
         release,
@@ -135,6 +142,9 @@ def main():
                     ],
                     {
                         "AGENTGATE_REVIEW_ENABLED": "1",
+                        "AGENTGATE_REVIEW_GRANTS": json.dumps(
+                            {"payments": {"local-reviewer": ["dev"]}}
+                        ),
                         "AEGISDESK_CORS_ORIGINS": "http://127.0.0.1:3187",
                     },
                 ),
@@ -161,7 +171,16 @@ def main():
             ]:
                 servers.append(
                     subprocess.Popen(
-                        cmd, env={**os.environ, **env}, start_new_session=True
+                        cmd,
+                        env={
+                            **(
+                                {k: os.environ[k] for k in ("PATH", "HOME")}
+                                if cmd[0] == "npm"
+                                else os.environ
+                            ),
+                            **env,
+                        },
+                        start_new_session=True,
                     )
                 )
             while all(p.poll() is None for p in servers):

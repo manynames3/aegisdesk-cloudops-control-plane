@@ -37,3 +37,10 @@
 .login input{max-width:100%}
 @media(max-width:950px){.split{grid-template-columns:minmax(0,1fr)}.split aside{max-height:190px}.gate summary small{display:block;float:none}}
 @media(max-width:520px){.counts{grid-template-columns:1fr 1fr}.rule code{width:100%}.gate h2{font-size:20px}}
+.activity{margin-bottom:20px;background:#f3f8f8;padding:16px 18px;border-radius:8px}
+.activity>div{display:flex;gap:20px;align-items:center;flex-wrap:wrap}
+.activity .counts{flex:4 1 445px;padding:14px 0 0;border:0}
+.activity .counts dd{font-variant-numeric:tabular-nums;font-size:20px}
+.bars{flex:1 1 135px;height:42px;display:flex;align-items:end;gap:3px}
+.bars span{flex:1;background:var(--accent);border-radius:2px 2px 0 0}
+.activity p{margin-top:12px;color:#81340e;background:#fff4db;border-left:3px solid #bc5809;padding:8px}
