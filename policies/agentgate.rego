@@ -21,3 +21,16 @@ decision := {"decision": "allow", "reason": "terraform_read"} if {
 	input.scope in {"triage", "release"}
 	input.tool in {"terraform_plan_summary", "terraform_policy_check"}
 }
+
+decision := {"decision": "approval_required", "reason": "simulation_only"} if {
+	eligible
+	input.scope == "release"
+	input.tool == "approval_request_create"
+}
+
+decision := {"decision": "allow", "reason": "human_review"} if {
+	eligible
+	input.scope == "reviewer"
+	input.role in {"manager", "admin"}
+	input.tool in {"review_queue", "approve", "reject", "simulate", "review_trace"}
+}

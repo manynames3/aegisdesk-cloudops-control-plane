@@ -48,7 +48,9 @@ def create_app():
                     description=t.description,
                     inputSchema=t.inputs.model_json_schema(),
                     outputSchema=t.outputs.model_json_schema(),
-                    annotations=types.ToolAnnotations(readOnlyHint=True),
+                    annotations=types.ToolAnnotations(
+                        readOnlyHint=name != "approval_request_create"
+                    ),
                 )
                 for name, t in TOOLS.items()
                 if visible(gateway, p, name)

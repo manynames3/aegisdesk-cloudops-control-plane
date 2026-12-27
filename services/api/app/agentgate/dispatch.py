@@ -6,7 +6,7 @@ from typing import Literal, NamedTuple
 from pydantic import Field, ValidationError
 
 from ..knowledge_base import DOCUMENTS
-from . import snapshots, telemetry
+from . import simulations, snapshots, telemetry
 from .core import Blocked, Call, Contract, Environment, Identifier, digest
 
 
@@ -59,6 +59,12 @@ class Tool(NamedTuple):
 
 
 TOOLS = {
+    "approval_request_create": Tool(
+        "Request independent review of a simulated change report. Never applies changes.",
+        simulations.Create,
+        simulations.Receipt,
+        simulations.create,
+    ),
     "terraform_plan_summary": Tool(
         "Summarize stored Terraform changes and risk flags.",
         snapshots.Review,
@@ -81,7 +87,8 @@ TOOLS = {
 
 
 def visible(gateway, p, name):
-    return gateway.authorize(p, name, p.environments[0]).decision == "allow"
+    expected = "approval_required" if name == "approval_request_create" else "allow"
+    return gateway.authorize(p, name, p.environments[0]).decision == expected
 
 
 def dispatch(gateway, p, name, arguments):
@@ -133,6 +140,9 @@ def execute(call, arguments):
             "agentgate.lookup", record_exception=False
         ):
             result = spec.outputs.model_validate(spec.handle(call, args))
+        if name == "approval_request_create":
+            # Receipt and final event have already committed atomically.
+            return result.model_dump(mode="json")
         call.check_deadline()
         if len(json.dumps(result.model_dump(mode="json"), indent=2).encode()) > 28000:
             raise Blocked("result_too_large")

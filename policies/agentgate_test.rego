@@ -12,3 +12,9 @@ test_terraform if {
 	decision.decision == "allow" with input as object.union(request, {"tool": "terraform_plan_summary"})
 	decision.decision == "deny" with input as object.union(request, {"tool": "terraform_policy_check", "scope": "audit"})
 }
+
+test_independent_review if {
+	decision.decision == "approval_required" with input as object.union(request, {"tool": "approval_request_create", "scope": "release"})
+	decision.decision == "deny" with input as object.union(request, {"tool": "approve", "scope": "release", "role": "manager"})
+	decision.decision == "allow" with input as object.union(request, {"tool": "approve", "scope": "reviewer", "role": "manager"})
+}

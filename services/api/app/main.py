@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import csv
+import os
 import io
 import re
 from datetime import UTC, datetime
@@ -99,6 +100,11 @@ configure_observability(app, settings)
 store = create_store()
 policy_engine = PolicyEngine()
 app.include_router(incident_router(store, policy_engine))
+if os.getenv("AGENTGATE_REVIEW_ENABLED") == "1":
+    if settings.persona_issuer_enabled:
+        raise RuntimeError("agentgate_requires_protected_identity")
+    from .agentgate_review import review_router
+    app.include_router(review_router())
 
 
 @app.exception_handler(HTTPException)

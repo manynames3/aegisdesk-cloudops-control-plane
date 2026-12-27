@@ -110,6 +110,10 @@ def ingest(gateway, data, checksum, mapping):
                 or previous.completed_at > review.completed_at
             ):
                 raise ValueError("revision_conflict")
+        if previous:
+            from .simulations import invalidate
+
+            invalidate(gateway, db, team, review.review_id)
         db.execute(
             "INSERT INTO ag_reviews VALUES (?,?,?,?)",
             (team, review.review_id, review.revision, review.model_dump_json()),
