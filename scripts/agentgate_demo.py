@@ -10,13 +10,14 @@ import tempfile
 import time
 from datetime import UTC, datetime
 from pathlib import Path
-from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric import rsa
-from app.agentgate.core import Gateway, digest, authenticate
+
+from app.agentgate.core import Gateway, authenticate, digest
 from app.agentgate.dispatch import dispatch
 from app.agentgate.snapshots import ingest
 from app.auth import create_persona_token
 from app.models import Actor
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
 
 
 def seed(root):
@@ -169,11 +170,18 @@ def main():
         except KeyboardInterrupt:
             pass
         finally:
+            # npm can relay a second SIGINT while children are stopping.
+            signal.signal(signal.SIGINT, signal.SIG_IGN)
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
             for p in servers:
                 if p.poll() is None:
                     os.killpg(p.pid, signal.SIGTERM)
             for p in servers:
-                p.wait(timeout=10)
+                try:
+                    p.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    os.killpg(p.pid, signal.SIGKILL)
+                    p.wait()
 
 
 if __name__ == "__main__":

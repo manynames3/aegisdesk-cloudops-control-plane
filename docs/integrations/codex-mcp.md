@@ -1,5 +1,7 @@
 # Codex MCP Integration
 
+For authenticated tool access and the reviewer workflow use [AgentGate](agentgate.md). This page documents the independent stdio preview.
+
 AegisDesk includes a local Model Context Protocol server for Codex and other MCP-aware clients to inspect CloudOps-shaped fixture payloads over stdio. It is interoperability tooling, not an authenticated production interface to the hosted incident workflow.
 
 ## What This Enables

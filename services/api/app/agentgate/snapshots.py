@@ -44,6 +44,8 @@ class Snapshot(Contract):
     artifact_digest: SHA
     decision: Decision
     risk: Risk
+    iam_changes: Count
+    unknown_resources: Count
     counts: Counts
     findings: list[Finding] = Field(max_length=1000)
 
@@ -59,6 +61,8 @@ class Summary(Contract):
     age_seconds: int
     stale: bool
     environment: Environment
+    iam_changes: Count
+    unknown_resources: Count
     counts: Counts
     risk: Risk
     public_exposure_flagged: bool
@@ -69,8 +73,10 @@ class Checked(Contract):
     source: Literal["terragate_snapshot"] = "terragate_snapshot"
     revision: int
     completed_at: int
+    unknown_resources: Count
+    stale: bool
     policy_revision: str
-    decision: Decision
+    decision: Decision | Literal["incomplete"]
     findings: list[Finding]
     truncated: bool
 
@@ -145,6 +151,8 @@ def summary(call, args):
         stale=age >= MAX_AGE,
         environment=review.environment,
         counts=review.counts,
+        iam_changes=review.iam_changes,
+        unknown_resources=review.unknown_resources,
         risk=review.risk,
         public_exposure_flagged=bool(
             rules & {"SEC-SG-001", "SEC-RDS-001", "SEC-S3-ACL-001", "SEC-S3-POLICY-001"}
@@ -159,7 +167,11 @@ def check(call, args):
         revision=review.revision,
         completed_at=review.completed_at,
         policy_revision=review.policy[:16],
-        decision=review.decision,
+        unknown_resources=review.unknown_resources,
+        stale=time.time() - review.completed_at >= MAX_AGE,
+        decision="incomplete"
+        if review.unknown_resources and review.decision == "passed"
+        else review.decision,
         findings=review.findings[:80],
         truncated=len(review.findings) > 80,
     )

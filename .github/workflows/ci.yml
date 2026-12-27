@@ -158,6 +158,54 @@ jobs:
       - name: Smoke test MCP tools
         run: python scripts/smoke-mcp-tools.py --server-python python
 
+  agentgate:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+      - uses: actions/checkout@v6
+        with:
+          repository: manynames3/terragate
+          ref: b5f7d8d023e48293f6c01f47518f83bf3cd81ee4
+          path: tmp/terragate
+          persist-credentials: false
+      - name: Export four fictional reviews with the pinned TerraGate code
+        run: |
+          python -m venv tmp/tg-env
+          tmp/tg-env/bin/python -m pip install -r tmp/terragate/apps/api/requirements.txt
+          tmp/tg-env/bin/python evals/agentgate/terragate.py tmp/terragate
+      - name: Check MCP controls against generated evidence
+        env:
+          AGENTGATE_INTEGRATION: tmp/terragate-eval/risk.json
+        run: npm run evals:agentgate
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: agentgate-controls
+          path: |
+            tmp/agentgate-results/summary.md
+            tmp/agentgate-results/results.json
+          if-no-files-found: error
+      - name: Exercise the protected demo and browser
+        run: |
+          npm ci --prefix apps/web
+          bash scripts/agentgate.sh demo > tmp/demo.log 2>&1 &
+          server=$!
+          trap 'kill "$server" || true; wait "$server" || true' EXIT
+          curl --retry 30 --retry-delay 1 --retry-connrefused -fsS http://127.0.0.1:3187 >/dev/null
+          dir=$(sed -n 's/^Local reviewer and agent credential files (one hour): //p' tmp/demo.log)
+          services/mcp-tools/.venv/gateway/bin/python scripts/agentgate-client.py "$dir"
+          node apps/web/tests/agentgate-smoke.cjs "$dir"
+
   infra:
     runs-on: ubuntu-latest
     steps:

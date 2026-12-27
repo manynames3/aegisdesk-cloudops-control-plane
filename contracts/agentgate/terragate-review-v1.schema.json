@@ -137,6 +137,18 @@
       "title": "Risk",
       "type": "string"
     },
+    "iam_changes": {
+      "maximum": 1000000,
+      "minimum": 0,
+      "title": "Iam Changes",
+      "type": "integer"
+    },
+    "unknown_resources": {
+      "maximum": 1000000,
+      "minimum": 0,
+      "title": "Unknown Resources",
+      "type": "integer"
+    },
     "counts": {
       "$ref": "#/$defs/Counts"
     },
@@ -160,6 +172,8 @@
     "artifact_digest",
     "decision",
     "risk",
+    "iam_changes",
+    "unknown_resources",
     "counts",
     "findings"
   ],

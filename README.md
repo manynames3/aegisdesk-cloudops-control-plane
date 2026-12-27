@@ -10,6 +10,14 @@ AegisDesk is a self-hosted AWS CloudOps control plane for incident investigation
 
 **Status:** deployed AWS evaluation, not a customer production service. The latest redeploy and public API readiness were verified on October 13, 2026; authenticated DynamoDB-backed case listing and desktop/mobile rendering were verified on October 10. Hosted case writes and live Jira/CloudWatch workflows remain unverified; those integrations are unconfigured. [Passing CI](https://github.com/manynames3/aegisdesk-cloudops-control-plane/actions/runs/38352636804), [successful deployment](https://github.com/manynames3/aegisdesk-cloudops-control-plane/actions/runs/38352824446), and [verification scope](docs/evidence/live-operations.md).
 
+## AgentGate MCP · Local release
+
+Run `npm run demo:agentgate` from this directory on macOS or Linux with Python 3.12, Node 22, npm, curl and Bash. Open [Approvals](http://127.0.0.1:3187) and choose the temporary reviewer file printed by the launcher. No cloud credentials are needed.
+
+Five governed tools expose stored incident evidence, TerraGate summaries and findings, simulation requests and searchable audit records. OPA checks the caller's role, team and environment. A separate human can authorize a single simulated report. No infrastructure writes are available through the gateway.
+
+[Watch the one-minute walkthrough](docs/evidence/agentgate.mp4) · [Run the SDK client and tests](docs/integrations/agentgate.md) · [CI workflow and evaluation reports](https://github.com/manynames3/aegisdesk-cloudops-control-plane/actions/workflows/ci.yml)
+
 ## Problem, Solution, And Value
 
 - **Problem:** incident context, approvals, and AI answers can become disconnected, leaving operators without a reviewable account of what was requested or executed.
@@ -32,7 +40,7 @@ AegisDesk is a self-hosted AWS CloudOps control plane for incident investigation
 | Identity and policy | Cognito Hosted UI, PKCE, JWKS; OPA/Rego |
 | State | DynamoDB hosted; SQLite local; versioned incident snapshots |
 | AI and cost | Bedrock Nova Lite, deterministic fallback, AWS Cost Explorer cache |
-| Integrations | In-process CloudWatch/Jira/ServiceNow adapters; separate local-fixture MCP server |
+| Integrations | In-process CloudWatch/Jira/ServiceNow adapters; local AgentGate HTTP server and separate stdio preview |
 | Infrastructure and delivery | Terraform, S3/CloudFront, API Gateway, GitHub Actions/OIDC, Docker Compose |
 | Observability | Structured CloudWatch logs, OpenTelemetry instrumentation, local Jaeger |
 
@@ -41,7 +49,7 @@ AegisDesk is a self-hosted AWS CloudOps control plane for incident investigation
 | Area | Evidence |
 | --- | --- |
 | IaC | [Terraform](infra/terraform/main.tf), fmt/validate in CI, [verified plan/apply](docs/evidence/live-operations.md) |
-| CI/CD | [Nine-job CI](.github/workflows/ci.yml), [manual-gated AWS deployment](.github/workflows/deploy-aws.yml) |
+| CI/CD | [CI](.github/workflows/ci.yml), [manual-gated AWS deployment](.github/workflows/deploy-aws.yml) |
 | Security | [Runtime IAM](infra/terraform/main.tf), [Cognito/JWKS](services/api/app/auth.py), [Rego policies](policies), [data boundary](docs/security/customer-data-boundary.md), secret scan |
 | Reliability | [Versioned dispatch and reconciliation](services/api/app/incidents.py), [failure/recovery procedures](docs/operations/incident-workflow.md) |
 | Observability | [Local trace capture](docs/evidence/trace-sample.md), [real historical Lambda logs](docs/evidence/live-operations.md); hosted trace export/alerts remain gaps |
@@ -54,7 +62,7 @@ AegisDesk is a self-hosted AWS CloudOps control plane for incident investigation
 
 ## Architecture
 
-The browser loads a static Next.js export from CloudFront/private S3 and calls FastAPI through API Gateway/Lambda. The API verifies identity, evaluates packaged OPA policy, redacts data, and uses in-process adapters and DynamoDB state. Bedrock and Cost Explorer are optional routes; CloudWatch/Jira require operator configuration. The standalone MCP server is local fixture tooling, not a production approval boundary.
+The browser loads a static Next.js export from CloudFront/private S3 and calls FastAPI through API Gateway/Lambda. The API verifies identity, evaluates packaged OPA policy, redacts data, and uses in-process adapters and DynamoDB state. Bedrock and Cost Explorer are optional routes; CloudWatch/Jira require operator configuration. The AgentGate and stdio endpoints run locally and are excluded from this deployment.
 
 See the [C4 context/container diagrams, runtime and auth flows, AWS boundaries, and CI/CD shape](docs/architecture.md). [ADR-012](docs/adrs/012-persistent-incident-actions.md) explains the action gate; [tradeoffs](docs/architecture/tradeoffs.md) explain Lambda, DynamoDB, Cognito, and OPA.
 
@@ -175,7 +183,7 @@ Next: verify one real sandbox workflow end-to-end, exercise hosted write/recover
 ```text
 apps/web/                 Incident workspace, chat/governance, marketing, browser tests
 services/api/             API, auth, policy, adapters, persistence, model routing, tests
-services/mcp-tools/       Separate local-fixture MCP tools
+services/mcp-tools/       Governed HTTP listener and separate stdio fixtures
 policies/                 Rego policies and tests
 evals/                    Safety and control evaluations
 infra/terraform/          AWS infrastructure and deployment state configuration

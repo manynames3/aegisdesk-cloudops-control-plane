@@ -56,6 +56,8 @@ flowchart TB
 
 Solid service edges show implemented hosted paths, not customer usage or a successful call on every request. Dashed edges require integration configuration. Jira incident actions have the exact-action lifecycle; preserved ServiceNow chat calls do not share that lifecycle.
 
+**AgentGate local profile.** [Governed MCP](integrations/agentgate.md) runs a separate stateless HTTP process that shares SQLite with an opt-in human review API. It reads team-scoped evidence and imported TerraGate snapshots. The reviewer can produce a single simulated report. The Lambda profile does not enable this listener or its review routes.
+
 **Separate local tooling:** `services/mcp-tools/server.py` is a Python SDK stdio server returning fixture payloads to agent clients. FastAPI does not call it for hosted operations. It has no production incident identity/approval transport. Datadog, Okta, and IAM Identity Center remain adapter extension points, not deployed integrations.
 
 ## Runtime And Data Flow

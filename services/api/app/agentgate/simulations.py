@@ -89,6 +89,8 @@ def create(call, args):
                 raise Blocked("resource_unavailable")
             call.record(db, "allowed", "duplicate")
             return bound.receipt(effective_status(row, bound, gw))
+        if review.unknown_resources:
+            raise Blocked("unknown_plan_values")
         if review.revision != args.expected_revision:
             raise Blocked("revision_changed")
         now = int(time.time())

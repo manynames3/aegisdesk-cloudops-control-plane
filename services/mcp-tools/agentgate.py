@@ -58,7 +58,7 @@ def create_app():
 
         try:
             return await anyio.to_thread.run_sync(allowed)
-        except Exception:
+        except Exception:  # noqa: BLE001 - withhold discovery on policy or storage failure
             return []
 
     @server.call_tool(validate_input=False)
@@ -66,7 +66,7 @@ def create_app():
         p = server.request_context.request.scope["principal"]
         try:
             return await anyio.to_thread.run_sync(dispatch, gateway, p, name, arguments)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - never expose adapter exceptions to the SDK
             code = str(exc) if isinstance(exc, Blocked) else "service_unavailable"
             return types.CallToolResult(
                 isError=True, content=[types.TextContent(type="text", text=code)]
@@ -84,11 +84,24 @@ def create_app():
             if self.count > 600:
                 telemetry.rejected.add(1)
                 return await JSONResponse({"error": "busy"}, 429)(scope, receive, send)
+            started = False
+
+            async def respond(event):
+                nonlocal started
+                if event["type"] == "http.response.start":
+                    started = True
+                    event.setdefault("headers", []).append(
+                        (b"cache-control", b"no-store")
+                    )
+                await send(event)
+
             try:
                 async with asyncio.timeout(5):
-                    await self.accept(scope, receive, send)
+                    await self.accept(scope, receive, respond)
             except TimeoutError:
                 telemetry.rejected.add(1)
+                if started:
+                    return
                 return await JSONResponse({"error": "timeout"}, 504)(
                     scope, receive, send
                 )
@@ -99,7 +112,8 @@ def create_app():
                 if len(headers) != 1 or not headers[0].startswith(b"Bearer "):
                     raise Blocked()
                 scope["principal"] = authenticate(headers[0][7:].decode("ascii"))
-            except Exception:
+            except (Blocked, KeyError, OSError, ValueError, AttributeError):
+                telemetry.rejected.add(1)
                 return await JSONResponse(
                     {"error": "unauthorized"},
                     401,
@@ -151,7 +165,7 @@ def create_app():
                 return await JSONResponse({"error": "rate_limited"}, 429)(
                     scope, receive, send
                 )
-            except Exception:
+            except (ValueError, TypeError, AttributeError, RecursionError):
                 return await JSONResponse({"error": "invalid_request"}, 400)(
                     scope, receive, send
                 )

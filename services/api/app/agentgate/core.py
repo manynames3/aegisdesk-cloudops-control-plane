@@ -12,7 +12,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from ..models import Actor, Role
+from ..models import Role
 from ..policy_engine import PolicyEngine
 from ..store import DemoStore
 from . import telemetry
@@ -33,9 +33,6 @@ class Principal(Contract):
     scope: Literal["triage", "release", "audit"]
     environments: tuple[Environment, ...] = Field(min_length=1)
     expires: int
-
-    def actor(self):
-        return Actor(user_id=self.subject, team=self.team, role=self.role)
 
 
 class Blocked(Exception):

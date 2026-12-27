@@ -1,5 +1,6 @@
 import json
 import time
+from collections.abc import Callable
 from datetime import datetime
 from typing import Literal, NamedTuple
 
@@ -55,7 +56,7 @@ class Tool(NamedTuple):
     description: str
     inputs: type[Contract]
     outputs: type[Contract]
-    handle: object
+    handle: Callable
 
 
 TOOLS = {
@@ -106,7 +107,9 @@ def dispatch(gateway, p, name, arguments):
         outcome = "service_unavailable"
         try:
             result = execute(call, arguments)
-            outcome = "allowed"
+            outcome = (
+                result["status"] if name == "approval_request_create" else "allowed"
+            )
             return result
         except Blocked as exc:
             outcome = str(exc)
@@ -155,7 +158,7 @@ def execute(call, arguments):
         with gateway.connection() as db:
             call.record(db, "allowed", "read")
         return result.model_dump(mode="json")
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - scrub internal errors and record a safe denial
         code = str(exc) if isinstance(exc, Blocked) else "service_unavailable"
         with gateway.connection() as db:
             call.record(db, "blocked", code)

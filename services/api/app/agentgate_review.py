@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import PositiveInt
 
 from .agentgate.audit import Search, search
-from .agentgate.core import Call, Blocked, Contract, Gateway, Identifier
+from .agentgate.core import Blocked, Call, Contract, Gateway, Identifier
 from .agentgate.simulations import Human, find, transition, view
 from .auth import require_manager_or_admin
 from .models import Actor
@@ -68,13 +68,28 @@ def review_router():
         with gw.connection() as db:
             return view(find(db, human, request_id), gw)
 
+    def change(human, request_id, version, action):
+        try:
+            return transition(gw, human, request_id, version, action)
+        except Blocked as exc:
+            # The failed transaction rolled back. Correlate only with IDs owned by this team.
+            call = Call(gw, human, "simulation_review")
+            with gw.connection() as db:
+                if db.execute(
+                    "SELECT 1 FROM ag_requests WHERE team=? AND id=?",
+                    (human.team, request_id),
+                ).fetchone():
+                    call.request_id = request_id
+                call.record(db, "blocked", str(exc))
+            raise
+
     @router.post("/requests/{request_id}/decision")
     def decide(request_id: Identifier, body: Decision, human: Reviewer):
-        return transition(gw, human, request_id, body.version, body.action)
+        return change(human, request_id, body.version, body.action)
 
     @router.post("/requests/{request_id}/simulate")
     def simulate(request_id: Identifier, body: Version, human: Reviewer):
-        return transition(gw, human, request_id, body.version, "simulate")
+        return change(human, request_id, body.version, "simulate")
 
     @router.post("/trace")
     def trace(body: Search, human: Reviewer):

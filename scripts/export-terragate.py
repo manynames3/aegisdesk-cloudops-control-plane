@@ -17,11 +17,6 @@ def generate(sample):
 
     init_db()
     plan = json.loads(sample.read_text())
-    for item in plan["resource_changes"]:
-        if item["type"] == "aws_db_instance":
-            item["change"].update(
-                actions=["delete", "create"], before={"identifier": "old"}
-            )
     with TestClient(app) as client:
         response = client.post(
             "/api/v1/terraform-reviews",
@@ -36,7 +31,12 @@ def export(args):
     from app.auth.dev import get_current_user
     from app.config import get_settings
     from app.db.session import SessionLocal
-    from app.routes.terraform_reviews import _get_run_or_404, _run_detail
+    from app.routes.terraform_reviews import (
+        _get_run_or_404,
+        _read_raw_plan,
+        _run_detail,
+    )
+    from app.services.terraform_plan import mask_has_unknown
 
     settings = get_settings()
     if settings.public_demo_mode or (
@@ -71,6 +71,17 @@ def export(args):
         (artifact,) = [
             a.sha256 for a in run.artifacts if a.type == "terraform_plan_raw"
         ]
+        # The artifact store verifies the source digest inside TerraGate. Only counts cross the boundary.
+        changes = _read_raw_plan(db, run.id)["resource_changes"]
+        unknown = sum(
+            mask_has_unknown(item.get("change", {}).get("after_unknown"))
+            for item in changes
+        )
+        iam = sum(
+            item.get("type", "").startswith("aws_iam_")
+            and item["change"]["actions"] != ["no-op"]
+            for item in changes
+        )
         resources = {}
         findings = []
         for finding in sorted(run.findings, key=lambda f: f.id):
@@ -83,23 +94,25 @@ def export(args):
                 findings.append(
                     {"rule": rule, "severity": finding.severity, "resource": ref}
                 )
-        snapshot = dict(
-            schema_version=1,
-            organization=actor.org_id,
-            review_id=run.id,
-            revision=args.revision,
-            environment=run.environment,
-            artifact_digest=artifact,
-            completed_at=int(run.completed_at.replace(tzinfo=UTC).timestamp()),
-            policy=detail.policy_version,
-            decision=detail.policy_decision,
-            risk=detail.risk_level,
-            counts={
+        snapshot = {
+            "schema_version": 1,
+            "organization": actor.org_id,
+            "review_id": run.id,
+            "revision": args.revision,
+            "environment": run.environment,
+            "artifact_digest": artifact,
+            "completed_at": int(run.completed_at.replace(tzinfo=UTC).timestamp()),
+            "policy": detail.policy_version,
+            "decision": detail.policy_decision,
+            "risk": detail.risk_level,
+            "unknown_resources": unknown,
+            "iam_changes": iam,
+            "counts": {
                 k: detail.plan_summary[k]
                 for k in ("creates", "updates", "deletes", "replacements")
             },
-            findings=findings,
-        )
+            "findings": findings,
+        }
         payload = json.dumps(snapshot, sort_keys=True, separators=(",", ":"))
         args.output.write_text(payload)
         print("snapshot sha256", hashlib.sha256(payload.encode()).hexdigest())

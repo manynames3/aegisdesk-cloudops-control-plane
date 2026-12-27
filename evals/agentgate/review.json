@@ -1,6 +1,8 @@
 {
   "artifact_digest": "d3f6349bc45ffbc83b5dabafe600cbb6e8b5af90792dcd1cf9a959d930c3cbfb",
   "completed_at": 1700000000,
+  "unknown_resources": 0,
+  "iam_changes": 1,
   "counts": {
     "creates": 2,
     "deletes": 0,

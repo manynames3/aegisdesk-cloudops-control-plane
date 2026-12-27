@@ -10,6 +10,7 @@ This directory is the documentation packet for AegisDesk as a self-hosted CloudO
 | Review engineering evidence quickly | [Technical Reviewer Guide](reviewer-guide.md) |
 | Evaluate buyer fit | [Buyer README](sales/buyer-readme.md) |
 | See the architecture | [Architecture Overview](architecture.md) |
+| Try governed MCP access | [AgentGate local release](integrations/agentgate.md) |
 | Review implemented integrations | [Integrations](integrations/README.md) |
 | Run it locally or self-host it | [Self-Hosted Deployment](deployment/self-hosted.md) |
 | Review security posture | [Security Overview](security/security-overview.md) |
