@@ -69,6 +69,9 @@ class Gateway:
         self.revision = self.policy_digest()
         with self.connection() as db:
             db.executescript("""
+            CREATE TABLE IF NOT EXISTS ag_reviews (
+              team TEXT, review_id TEXT, revision INTEGER, payload TEXT NOT NULL,
+              PRIMARY KEY(team,review_id,revision));
             CREATE TABLE IF NOT EXISTS ag_events (
               id TEXT PRIMARY KEY, request_id TEXT NOT NULL, team TEXT NOT NULL,
               environment TEXT, at REAL NOT NULL, subject TEXT NOT NULL, client TEXT NOT NULL,

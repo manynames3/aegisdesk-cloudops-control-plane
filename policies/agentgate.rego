@@ -15,3 +15,9 @@ decision := {"decision": "allow", "reason": "incident_read"} if {
 	chat := data.aegisdesk.chat_policy.decision with input.intent as "incident_triage"
 	chat.decision == "allow"
 }
+
+decision := {"decision": "allow", "reason": "terraform_read"} if {
+	eligible
+	input.scope in {"triage", "release"}
+	input.tool in {"terraform_plan_summary", "terraform_policy_check"}
+}

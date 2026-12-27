@@ -1,0 +1,168 @@
+{
+  "$defs": {
+    "Counts": {
+      "additionalProperties": false,
+      "properties": {
+        "creates": {
+          "maximum": 1000000,
+          "minimum": 0,
+          "title": "Creates",
+          "type": "integer"
+        },
+        "updates": {
+          "maximum": 1000000,
+          "minimum": 0,
+          "title": "Updates",
+          "type": "integer"
+        },
+        "deletes": {
+          "maximum": 1000000,
+          "minimum": 0,
+          "title": "Deletes",
+          "type": "integer"
+        },
+        "replacements": {
+          "maximum": 1000000,
+          "minimum": 0,
+          "title": "Replacements",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "creates",
+        "updates",
+        "deletes",
+        "replacements"
+      ],
+      "title": "Counts",
+      "type": "object"
+    },
+    "Finding": {
+      "additionalProperties": false,
+      "properties": {
+        "rule": {
+          "pattern": "^(SEC|REL|GOV|COST)-[A-Z0-9]{1,12}(-[A-Z]{1,12})?-[0-9]{3}$",
+          "title": "Rule",
+          "type": "string"
+        },
+        "resource": {
+          "pattern": "^r[1-9][0-9]{0,5}$",
+          "title": "Resource",
+          "type": "string"
+        },
+        "severity": {
+          "enum": [
+            "info",
+            "low",
+            "medium",
+            "high",
+            "critical"
+          ],
+          "title": "Severity",
+          "type": "string"
+        }
+      },
+      "required": [
+        "rule",
+        "resource",
+        "severity"
+      ],
+      "title": "Finding",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "organization": {
+      "pattern": "^[a-zA-Z0-9_-]{1,80}$",
+      "title": "Organization",
+      "type": "string"
+    },
+    "review_id": {
+      "pattern": "^[a-zA-Z0-9_-]{1,80}$",
+      "title": "Review Id",
+      "type": "string"
+    },
+    "revision": {
+      "exclusiveMinimum": 0,
+      "title": "Revision",
+      "type": "integer"
+    },
+    "completed_at": {
+      "exclusiveMinimum": 0,
+      "title": "Completed At",
+      "type": "integer"
+    },
+    "environment": {
+      "enum": [
+        "dev",
+        "staging",
+        "prod"
+      ],
+      "title": "Environment",
+      "type": "string"
+    },
+    "policy": {
+      "pattern": "^[a-f0-9]{64}$",
+      "title": "Policy",
+      "type": "string"
+    },
+    "artifact_digest": {
+      "pattern": "^[a-f0-9]{64}$",
+      "title": "Artifact Digest",
+      "type": "string"
+    },
+    "decision": {
+      "enum": [
+        "blocked",
+        "accepted_risk",
+        "passed"
+      ],
+      "title": "Decision",
+      "type": "string"
+    },
+    "risk": {
+      "enum": [
+        "info",
+        "low",
+        "medium",
+        "high",
+        "critical"
+      ],
+      "title": "Risk",
+      "type": "string"
+    },
+    "counts": {
+      "$ref": "#/$defs/Counts"
+    },
+    "findings": {
+      "items": {
+        "$ref": "#/$defs/Finding"
+      },
+      "maxItems": 1000,
+      "title": "Findings",
+      "type": "array"
+    }
+  },
+  "required": [
+    "schema_version",
+    "organization",
+    "review_id",
+    "revision",
+    "completed_at",
+    "environment",
+    "policy",
+    "artifact_digest",
+    "decision",
+    "risk",
+    "counts",
+    "findings"
+  ],
+  "title": "Snapshot",
+  "type": "object"
+}

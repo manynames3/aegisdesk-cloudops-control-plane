@@ -1,0 +1,75 @@
+{
+  "artifact_digest": "d3f6349bc45ffbc83b5dabafe600cbb6e8b5af90792dcd1cf9a959d930c3cbfb",
+  "completed_at": 1700000000,
+  "counts": {
+    "creates": 2,
+    "deletes": 0,
+    "replacements": 1,
+    "updates": 0
+  },
+  "decision": "blocked",
+  "environment": "dev",
+  "findings": [
+    {
+      "resource": "r1",
+      "rule": "REL-STATEFUL-001",
+      "severity": "medium"
+    },
+    {
+      "resource": "r2",
+      "rule": "GOV-TAG-002",
+      "severity": "medium"
+    },
+    {
+      "resource": "r3",
+      "rule": "SEC-IAM-001",
+      "severity": "high"
+    },
+    {
+      "resource": "r3",
+      "rule": "GOV-TAG-002",
+      "severity": "medium"
+    },
+    {
+      "resource": "r1",
+      "rule": "COST-RDS-001",
+      "severity": "medium"
+    },
+    {
+      "resource": "r2",
+      "rule": "SEC-SECRET-001",
+      "severity": "high"
+    },
+    {
+      "resource": "r1",
+      "rule": "SEC-RDS-002",
+      "severity": "high"
+    },
+    {
+      "resource": "r1",
+      "rule": "REL-RDS-001",
+      "severity": "medium"
+    },
+    {
+      "resource": "r1",
+      "rule": "SEC-RDS-001",
+      "severity": "high"
+    },
+    {
+      "resource": "r2",
+      "rule": "SEC-SG-001",
+      "severity": "high"
+    },
+    {
+      "resource": "r1",
+      "rule": "GOV-TAG-002",
+      "severity": "medium"
+    }
+  ],
+  "organization": "fictional",
+  "policy": "9877b60fa1aa0de960eace0f7d5e38f65f04f00efcba9a7b75319e6ff43712d5",
+  "review_id": "review_demo",
+  "revision": 1,
+  "risk": "critical",
+  "schema_version": 1
+}

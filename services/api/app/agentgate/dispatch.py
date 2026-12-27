@@ -6,7 +6,7 @@ from typing import Literal, NamedTuple
 from pydantic import Field, ValidationError
 
 from ..knowledge_base import DOCUMENTS
-from . import telemetry
+from . import snapshots, telemetry
 from .core import Blocked, Call, Contract, Environment, Identifier, digest
 
 
@@ -59,6 +59,18 @@ class Tool(NamedTuple):
 
 
 TOOLS = {
+    "terraform_plan_summary": Tool(
+        "Summarize stored Terraform changes and risk flags.",
+        snapshots.Review,
+        snapshots.Summary,
+        snapshots.summary,
+    ),
+    "terraform_policy_check": Tool(
+        "Read deterministic findings from a completed TerraGate review.",
+        snapshots.Review,
+        snapshots.Checked,
+        snapshots.check,
+    ),
     "incident_evidence_lookup": Tool(
         "Read stored incident evidence counts and freshness.",
         IncidentInput,

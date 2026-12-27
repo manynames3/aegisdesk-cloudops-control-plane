@@ -72,9 +72,12 @@ def live(local):
 
 
 async def client(url, token, check):
-    async with httpx.AsyncClient(
-        headers={"Authorization": f"Bearer {token}"}, trust_env=False
-    ) as http, streamable_http_client(url, http_client=http) as (read, write, _):
+    async with (
+        httpx.AsyncClient(
+            headers={"Authorization": f"Bearer {token}"}, trust_env=False
+        ) as http,
+        streamable_http_client(url, http_client=http) as (read, write, _),
+    ):
         async with ClientSession(read, write) as session:
             await session.initialize()
             await check(session)
@@ -167,3 +170,85 @@ def test_audit_failure(local, monkeypatch):
             "incident_evidence_lookup",
             {"incident_id": "alpha"},
         )
+
+
+def seed(gateway):
+    from pathlib import Path
+
+    from app.agentgate.snapshots import ingest
+
+    s = json.loads(Path("evals/agentgate/review.json").read_text())
+    s["completed_at"] = int(time.time())
+    payload = json.dumps(s)
+    return ingest(gateway, payload, digest(payload), {"fictional": "alpha"})
+
+
+def test_terraform(live):
+    import os
+    from pathlib import Path
+
+    from app.agentgate.snapshots import Snapshot, ingest
+
+    url, gateway, tokens = live
+    path = os.getenv("AGENTGATE_INTEGRATION")
+    if path:
+        payload = Path(path).read_text()
+        review = ingest(gateway, payload, digest(payload), {"dev": "alpha"})
+    else:
+        review = seed(gateway)
+    assert (
+        json.loads(
+            Path("contracts/agentgate/terragate-review-v1.schema.json").read_text()
+        )
+        == Snapshot.model_json_schema()
+    )
+
+    async def check(session):
+        result = await session.call_tool(
+            "terraform_plan_summary", {"review_id": review.review_id}
+        )
+        assert not result.isError, result
+        assert result.structuredContent["counts"] == {
+            "creates": 2,
+            "updates": 0,
+            "deletes": 0,
+            "replacements": 1,
+        }
+        assert (
+            result.structuredContent["iam_risk_flagged"]
+            and result.structuredContent["public_exposure_flagged"]
+        )
+        checked = await session.call_tool(
+            "terraform_policy_check", {"review_id": review.review_id}
+        )
+        assert checked.structuredContent["decision"] == "blocked"
+        assert {"SEC-SG-001", "SEC-IAM-001", "SEC-RDS-002"} <= {
+            x["rule"] for x in checked.structuredContent["findings"]
+        }
+        assert review.artifact_digest not in str(checked)
+
+    asyncio.run(client(url, tokens["release"], check))
+
+
+def test_import_guards(local):
+    from app.agentgate.snapshots import ingest
+
+    gateway, _ = local
+    data = seed(gateway).model_dump()
+    for edit in [
+        {"organization": "public-demo"},
+        {"revision": 0},
+        {"tags": "CANARY"},
+        {"risk": "low"},
+        {"organization": "foreign"},
+    ]:
+        encoded = json.dumps(data | edit)
+        with pytest.raises(ValueError):
+            ingest(
+                gateway,
+                encoded,
+                digest(encoded),
+                {"fictional": "alpha", "public-demo": "alpha"},
+            )
+    with pytest.raises(ValueError):
+        ingest(gateway, json.dumps(data), "bad", {"fictional": "alpha"})
