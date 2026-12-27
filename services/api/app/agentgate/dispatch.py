@@ -1,10 +1,13 @@
+import json
+import time
 from datetime import datetime
 from typing import Literal, NamedTuple
 
 from pydantic import Field, ValidationError
 
 from ..knowledge_base import DOCUMENTS
-from .core import Blocked, Call, Contract, Environment, Identifier
+from . import telemetry
+from .core import Blocked, Call, Contract, Environment, Identifier, digest
 
 
 class IncidentInput(Contract):
@@ -24,15 +27,28 @@ class Evidence(Contract):
 def incident(call, args):
     p = call.principal
     case = call.gateway.store.get_case(p.team, args.incident_id)
-    if not case or call.gateway.authorize(p, call.tool, case["environment"], case["team"]).decision != "allow":
+    if (
+        not case
+        or call.gateway.authorize(
+            p, call.tool, case["environment"], case["team"]
+        ).decision
+        != "allow"
+    ):
         raise Blocked("resource_unavailable")
+    call.resource = digest(args.incident_id)[:16]
     call.environment = case["environment"]
     checked = case.get("evidence_checked_at")
     entries = (case.get("evidence") or {}).get("context", {}).get("entries", [])
     refs = {book.get("doc_id") for book in case.get("runbooks", [])}
-    return Evidence(version=case["version"], environment=call.environment, severity=case["severity"],
-                    state=case["evidence_state"] if checked else "never_checked", checked_at=checked,
-                    entry_count=len(entries), runbooks=[d.doc_id for d in DOCUMENTS.values() if d.doc_id in refs])
+    return Evidence(
+        version=case["version"],
+        environment=call.environment,
+        severity=case["severity"],
+        state=case["evidence_state"] if checked else "never_checked",
+        checked_at=checked,
+        entry_count=len(entries),
+        runbooks=[d.doc_id for d in DOCUMENTS.values() if d.doc_id in refs],
+    )
 
 
 class Tool(NamedTuple):
@@ -43,7 +59,12 @@ class Tool(NamedTuple):
 
 
 TOOLS = {
-    "incident_evidence_lookup": Tool("Read stored incident evidence counts and freshness.", IncidentInput, Evidence, incident),
+    "incident_evidence_lookup": Tool(
+        "Read stored incident evidence counts and freshness.",
+        IncidentInput,
+        Evidence,
+        incident,
+    ),
 }
 
 
@@ -52,18 +73,57 @@ def visible(gateway, p, name):
 
 
 def dispatch(gateway, p, name, arguments):
+    with telemetry.tracer.start_as_current_span(
+        "agentgate.call", record_exception=False
+    ) as span:
+        call = Call(gateway, p, name if name in TOOLS else "unknown")
+        span.set_attribute("agentgate.request_id", call.request_id)
+        outcome = "service_unavailable"
+        try:
+            result = execute(call, arguments)
+            outcome = "allowed"
+            return result
+        except Blocked as exc:
+            outcome = str(exc)
+            raise
+        finally:
+            elapsed = round((time.monotonic() - call.started) * 1000)
+            labels = {"tool": call.tool, "outcome": outcome}
+            span.set_attributes(labels)
+            telemetry.calls.add(1, labels)
+            telemetry.latency.record(elapsed, labels)
+            telemetry.log.info(
+                "%s.%s",
+                call.tool,
+                outcome,
+                extra={
+                    "duration_ms": elapsed,
+                    "trace_id": call.trace_id,
+                    "correlation_id": call.request_id,
+                },
+            )
+
+
+def execute(call, arguments):
+    gateway, p, name = call.gateway, call.principal, call.tool
     spec = TOOLS.get(name)
-    call = Call(gateway, p, name if spec else "unknown")
     try:
         with gateway.connection() as db:
             call.record(db, "started", "received")
+        gateway.charge(p, name)
         if not spec or not visible(gateway, p, name):
             raise Blocked("scope_denied")
         try:
             args = spec.inputs.model_validate(arguments, strict=True)
         except ValidationError:
             raise Blocked("invalid_arguments") from None
-        result = spec.outputs.model_validate(spec.handle(call, args))
+        with telemetry.tracer.start_as_current_span(
+            "agentgate.lookup", record_exception=False
+        ):
+            result = spec.outputs.model_validate(spec.handle(call, args))
+        call.check_deadline()
+        if len(json.dumps(result.model_dump(mode="json"), indent=2).encode()) > 28000:
+            raise Blocked("result_too_large")
         with gateway.connection() as db:
             call.record(db, "allowed", "read")
         return result.model_dump(mode="json")
