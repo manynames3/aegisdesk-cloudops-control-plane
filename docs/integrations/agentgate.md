@@ -1,8 +1,25 @@
-# AgentGate MCP
+# AgentGate MCP v1.0.0
 
 AgentGate connects a real MCP client to scoped AegisDesk incident evidence, imported TerraGate findings and a human-reviewed simulation. The HTTP server is opt-in and local. It cannot apply a plan, refresh cloud logs, post a comment or approve a request. Those boundaries also apply to an administrator using an MCP credential.
 
 [Walkthrough video](../evidence/agentgate.mp4) · [Architecture decision](../adrs/013-agentgate-mcp.md) · [Transport security](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports) · [Snapshot schema](../../contracts/agentgate/terragate-review-v1.schema.json)
+
+## Architecture and trust boundaries
+
+```mermaid
+flowchart LR
+    SDK["Isolated SDK client<br/>One role token"] -->|Streamable HTTP| GW["AgentGate MCP<br/>127.0.0.1 · 9187"]
+    UI["Reviewer browser<br/>Separate signed identity"] -->|Local API| API["Review and simulation<br/>127.0.0.1 · 8187"]
+    GW --> OPA["OPA / Rego"]
+    API --> OPA
+    GW --> DB[("SQLite<br/>Evidence, requests, audit")]
+    API --> DB
+    TG["TerraGate exporter"] -->|Verified snapshot| OP["Trusted importer"]
+    OP --> DB
+    PROM["Local Prometheus"] -->|Metrics token| GW
+```
+
+The operator controls the host, launcher, policy files and imports. Only the reviewer API can decide a request or generate a report. The MCP listener has no cloud or message dispatch credentials. Anyone with administrator access to this machine can modify the database or read local credentials. Use fictional data in the demo.
 
 ## Run the fictional workspace
 
@@ -22,12 +39,13 @@ DEMO_DIR='/path/printed/by/launcher'
 services/mcp-tools/.venv/gateway/bin/python scripts/agentgate-client.py "$DEMO_DIR"
 ```
 
-The example uses the four short-lived client files. It reads one incident, verifies that a different team's incident is unavailable, inspects a review, demonstrates denied and permitted requests, then queries the audit trail. The client never reads the reviewer credential. The SDK release is pinned to 1.30.0. Local tests negotiated MCP 2025-11-25.
+The trusted launcher starts one SDK worker per role. On macOS this requires `sandbox-exec`. On Linux use a local Docker daemon with host networking. The container runs without host mounts or capabilities and shares the host network to reach loopback. This isolates credentials and files, while other host network services remain reachable. The worker verifies that it cannot read the reviewer token, metrics token, registry, database or agent token files before reading its one token from stdin. There is no unsandboxed fallback. Append `--role triage`, `--role release` or `--role audit` to run one role.
 
-**Connect another client.** Configure Streamable HTTP at `http://127.0.0.1:9187/mcp` with one bearer value supplied via that client's secret mechanism. Keep reviewer credentials and the directory out of agent workspaces. One Codex example for a shell that only receives the triage token follows. Use the environment value in a trusted client process and avoid command-line token literals.
+The walkthrough uses three short-lived client files. It reads one incident, verifies that a different team's incident is unavailable, inspects a review, demonstrates denied and permitted requests, then queries the audit trail. The client never reads the reviewer credential. The SDK release is pinned to 1.30.0. Local tests negotiated MCP 2025-11-25.
+
+**Connect another client.** Configure Streamable HTTP at `http://127.0.0.1:9187/mcp` with one bearer value supplied via that client's secret mechanism. Keep reviewer credentials and the directory out of agent workspaces. For Codex, have an operator provision only the contents of `agents/triage.token` as `AGENTGATE_TRIAGE` in a separate restricted account. Run the following commands there. The sample sandbox applies only to the bundled SDK worker.
 
 ```sh
-export AGENTGATE_TRIAGE="$(cat "$DEMO_DIR/triage.token")"
 codex mcp add agentgate --url http://127.0.0.1:9187/mcp --bearer-token-env-var AGENTGATE_TRIAGE
 # After the session
 codex mcp remove agentgate
@@ -58,7 +76,7 @@ POST /mcp → validate bearer + envelope → typed arguments → OPA + scoped lo
 
 OPA checks both discovery and direct calls. A known allow and deny must succeed on startup. The gateway also checks the policy revision before evaluation. Editing policies requires restart. Missing OPA, malformed decisions and audit failures withhold protected data. Limits per minute are 30 calls/discoveries per subject and client, 120 per team, five submissions per subject, and 600 HTTP requests across the listener. The server caps concurrency at 32, input at 16 KiB and normal structured output below 28,000 encoded bytes to allow for a text copy. The demo uses a 500 ms OPA subprocess timeout and a five-second HTTP deadline. A dropped response never proves the request failed. Retry with the original idempotency key.
 
-The API registers the following routes only when `AGENTGATE_REVIEW_ENABLED=1` and public persona issuance is disabled. Team-scoped managers and admins can read the 50 most recent requests or one exact request, decide with `{version, action}` where action is approve or reject, and generate a simulated report with `{version}`.
+The API registers the following routes only when `AGENTGATE_REVIEW_ENABLED=1` and public persona issuance is disabled. Reviewers need an explicit team, subject and environment entry in `AGENTGATE_REVIEW_GRANTS`, for example `{"payments":{"local-reviewer":["dev"]}}`. Missing grants deny access. Restart the reviewer API after editing grants. The queue, trace, dashboard and decisions use those grants and OPA. Authorized managers and admins can read the 50 most recent requests or one exact request, decide with `{version, action}` where action is approve or reject, and generate a simulated report with `{version}`.
 
 ```text
 GET  /agentgate/requests
@@ -66,6 +84,7 @@ GET  /agentgate/requests/{id}
 POST /agentgate/requests/{id}/decision
 POST /agentgate/requests/{id}/simulate
 POST /agentgate/trace
+GET  /agentgate/health
 ```
 
 Requesters cannot review their own submissions. The binding covers action, renderer version, request, principal, expiry, policy, review revision, artifact digest and normalized evidence. Approval expires within 15 minutes or sooner if the grant or snapshot expires. Superseding a review invalidates pending and approved requests. Changing the policy or losing requester authorization prevents use. Report generation rechecks eligibility and saves its conditional state change, report and audit event in one SQLite transaction. A 409 requires a fresh read. A simulated report is never a transferable approval for a future apply.
@@ -88,12 +107,29 @@ For a private review, configure TerraGate's verified Cognito identity and active
 
 Import from the **AegisDesk** environment outside MCP. Use the intended SQLite file, OPA path and a trusted configuration such as `AGENTGATE_ORGS='{"example":"payments"}'`. Invoke `python -m app.agentgate.snapshots review.json --sha256 DIGEST` with `PYTHONPATH=services/api`, `AEGISDESK_DB_PATH`, `AEGISDESK_POLICY_MODE=opa_subprocess`, `AEGISDESK_OPA_EXECUTABLE` and `AEGISDESK_OPA_POLICY_PATH` set. Do not import private records into the disposable demo. Snapshots are point-in-time evidence. The gateway cannot observe later upstream changes until another import. The importer rejects unrecognized schemas, unknown fields, foreign mappings, future timestamps, revision conflicts and rollback. Unknown values and snapshots older than 24 hours block simulation.
 
+## Operations
+
+Open **Audit explorer** for the last 15 minutes of completed tool calls across the reviewer's visible scope. The chart updates every 15 seconds, independently of the request ID search. Alerts flag gateway failures, three or more throttled calls or a peak latency of two seconds or more. A failed refresh clears the counters. Events denied before a resource is identified carry team-level context only.
+
+![Review trace and activity panel](../evidence/screenshots/agentgate-trace.png)
+
+For optional local scraping, use a trusted Prometheus process with its own credential. Keep the demo running. With `DEMO_DIR` set as above, run the following in a separate terminal from the repository root.
+
+```sh
+cp ops/agentgate/{prometheus,alerts}.yml "$DEMO_DIR/"
+prometheus --config.file="$DEMO_DIR/prometheus.yml" --storage.tsdb.path="$DEMO_DIR/metrics-data" --web.listen-address=127.0.0.1:9090
+```
+
+The loopback endpoint `GET /metrics` requires the separate bearer in `metrics.token`. For a standalone listener configure `AGENTGATE_METRICS_DIGEST` with the lowercase SHA-256 hex of the exact bearer. Scrapes cover the process across all teams. The exporter includes readiness, aggregate rejects, tool counters and latency histograms in seconds. Only tool and outcome labels are exported. Use the [alert rules](../../ops/agentgate/alerts.yml) to inspect unavailability, errors and throttling in Prometheus. Configure delivery separately if needed. Stop Prometheus before exiting the demo.
+
 ## Verification and recovery
+
+- The launcher checks Python and pip before use. It preserves a broken virtual environment under `services/mcp-tools/.venv/gateway.incomplete-*` and builds a replacement. If creation fails, set `AGENTGATE_PYTHON` to a Python 3.12 executable with venv and ensurepip support. A checksum mismatch stops startup. Verify the source before replacing a corrupted OPA download.
 
 - `npm run smoke:agentgate` launches temporary HTTP listeners with real SDK clients. `npm run evals:agentgate` includes Rego tests, races, failure injection and synthetic data across responses, audit storage, logs and spans.
 - The [CI job](../../.github/workflows/ci.yml) also runs the pinned TerraGate suite and a Chrome smoke test. It publishes only `results.json` and `summary.md` from `tmp/agentgate-results`. Check the revision, policy hash and source mode before interpreting results.
 - For a browser check on a running demo with Chrome installed, run `node apps/web/tests/agentgate-smoke.cjs "$DEMO_DIR"` against a fresh pending request. This consumes one simulation. The script checks desktop, mobile width, keyboard approval and trace navigation.
 - Audit events use dedicated tables outside general AegisDesk replay/export. Store pseudonymous identifiers, outcome codes, time, policy revision and correlation data. The application only appends events. Database administrators can alter them. Disposable data is removed when the launcher exits. Standalone SQLite files require operator-managed retention.
-- The listener emits structured logs and OpenTelemetry spans. A separately launched listener can export traces with OTEL_EXPORTER_OTLP_ENDPOINT. Metric instruments require a configured meter provider. The demo launcher intentionally strips inherited environment credentials and exporters.
+- The listener emits structured logs and OpenTelemetry spans. A separately launched listener can export traces with OTEL_EXPORTER_OTLP_ENDPOINT. The demo launcher intentionally strips inherited environment credentials and exporters.
 - Press Ctrl-C to stop the demo and delete the temporary directory. A fresh launch generates new keys and fictional data. For a persistent local setup, stop the listener, revoke registry credentials and disable the review routes. Preserve the database for investigation. Existing stdio smoke and incident workflows remain independent.
 - There is no hosted AgentGate deployment. Remote use needs audience-bound OAuth access tokens, restricted network and filesystem access, durable transaction parity and separate operational validation. Existing DynamoDB support for AegisDesk does not enable AgentGate on DynamoDB.

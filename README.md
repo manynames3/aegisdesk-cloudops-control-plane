@@ -10,13 +10,20 @@ AegisDesk is a self-hosted AWS CloudOps control plane for incident investigation
 
 **Status:** deployed AWS evaluation, not a customer production service. The latest redeploy and public API readiness were verified on October 13, 2026; authenticated DynamoDB-backed case listing and desktop/mobile rendering were verified on October 10. Hosted case writes and live Jira/CloudWatch workflows remain unverified; those integrations are unconfigured. [Passing CI](https://github.com/manynames3/aegisdesk-cloudops-control-plane/actions/runs/38352636804), [successful deployment](https://github.com/manynames3/aegisdesk-cloudops-control-plane/actions/runs/38352824446), and [verification scope](docs/evidence/live-operations.md).
 
-## AgentGate MCP · Local release
+## AgentGate MCP v1.0.0 · Local release
 
 Run `npm run demo:agentgate` from this directory on macOS or Linux with Python 3.12, Node 22, npm, curl and Bash. Open [Approvals](http://127.0.0.1:3187) and choose the temporary reviewer file printed by the launcher. No cloud credentials are needed.
 
 Five governed tools expose stored incident evidence, TerraGate summaries and findings, simulation requests and searchable audit records. OPA checks the caller's role, team and environment. A separate human can authorize a single simulated report. No infrastructure writes are available through the gateway.
 
-[Watch the one-minute walkthrough](docs/evidence/agentgate.mp4) · [Run the SDK client and tests](docs/integrations/agentgate.md) · [CI workflow and evaluation reports](https://github.com/manynames3/aegisdesk-cloudops-control-plane/actions/workflows/ci.yml)
+[Release notes](docs/releases/agentgate-v1.0.0.md) · [Architecture and operating limits](docs/integrations/agentgate.md#architecture-and-trust-boundaries) · [Watch the one-minute walkthrough](docs/evidence/agentgate.mp4) · [Run the SDK client and tests](docs/integrations/agentgate.md) · [CI workflow and evaluation reports](https://github.com/manynames3/aegisdesk-cloudops-control-plane/actions/workflows/ci.yml)
+
+<details>
+<summary>See a simulation and its audit trail</summary>
+
+![AgentGate request trace with call counts, latency, approval and a consumed simulation](docs/evidence/screenshots/agentgate-trace.png)
+
+</details>
 
 ## Problem, Solution, And Value
 

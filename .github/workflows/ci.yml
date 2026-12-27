@@ -215,8 +215,10 @@ jobs:
           grep -q '^agentgate_duration_seconds_bucket' tmp/metrics.txt
       - name: Validate Prometheus export and exercise alert rules
         run: |
+          cp -R ops/agentgate tmp/prom-config
+          printf 'config-test-only' > tmp/prom-config/metrics.token
           promtool() {
-            docker run -i --rm -v "$PWD/ops/agentgate:/ops:ro" -w /ops --entrypoint=/bin/promtool prom/prometheus:v3.5.0 "$@"
+            docker run -i --rm -v "$PWD/tmp/prom-config:/ops:ro" -w /ops --entrypoint=/bin/promtool prom/prometheus:v3.5.0@sha256:63805ebb8d2b3920190daf1cb14a60871b16fd38bed42b857a3182bc621f4996 "$@"
           }
           promtool check config prometheus.yml
           promtool test rules alerts.test.yml

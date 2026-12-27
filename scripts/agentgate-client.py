@@ -3,6 +3,7 @@
 import argparse
 import asyncio
 import json
+import os
 import subprocess
 import sys
 import time
@@ -79,6 +80,18 @@ async def run(role, token):
             )
 
 
+def sandbox_path(path):
+    """Match Seatbelt's kernel path even across APFS volume aliases."""
+    import fcntl
+
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        resolved = fcntl.fcntl(fd, fcntl.F_GETPATH, bytes(1024))
+        return os.fsdecode(resolved.partition(b"\0")[0])
+    finally:
+        os.close(fd)
+
+
 def launch(root, roles):
     """The trusted launcher passes one token via stdin to each isolated SDK process."""
     script = Path(__file__).resolve()
@@ -86,13 +99,13 @@ def launch(root, roles):
         command = [
             "/usr/bin/sandbox-exec",
             "-D",
-            f"EXEC={Path(sys.executable).resolve()}",
+            f"EXEC={sandbox_path(sys.executable)}",
             "-D",
-            f"PYTHON={Path(sys.base_prefix).resolve()}",
+            f"PYTHON={sandbox_path(sys.base_prefix)}",
             "-D",
-            f"VENV={Path(sys.prefix).resolve()}",
+            f"VENV={sandbox_path(sys.prefix)}",
             "-D",
-            f"CLIENT={script}",
+            f"CLIENT={sandbox_path(script)}",
             "-f",
             str(script.with_suffix(".sb")),
             sys.executable,

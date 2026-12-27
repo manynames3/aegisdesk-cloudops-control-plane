@@ -277,7 +277,7 @@ def request_args():
     }
 
 
-def test_simulation_http(live):
+def test_simulation_http(live, monkeypatch):
     from app.agentgate_review import review_router
     from app.auth import create_persona_token
     from app.models import Actor
@@ -318,6 +318,10 @@ def test_simulation_http(live):
         return {"Authorization": "Bearer " + jwt}
 
     with TestClient(api) as http:
+        with monkeypatch.context() as config:
+            config.setenv("AEGISDESK_JWT_AUDIENCE", "unrelated-audience")
+            wrong_audience = headers()
+        assert http.get(path, headers=wrong_audience).status_code == 401
         assert (
             http.get(
                 path, headers={"Authorization": "Bearer " + tokens["release"]}
@@ -722,6 +726,8 @@ def test_cursor_bound_to_grants_and_filter(local, monkeypatch):
     call = Call(gw, p, "audit_log_search")
     with gw.connection() as db:
         call.record(db, "started", "received")
+    assert not search(call, args).events
+    with gw.connection() as db:
         call.record(db, "allowed", "read")
     cursor = search(call, args).next_cursor
     assert cursor
@@ -850,7 +856,9 @@ def test_interrupted_upload_and_metrics(live, monkeypatch):
         out = http.get(metrics)
         assert out.status_code == 200 and out.headers["cache-control"] == "no-store"
         assert "agentgate_ready 1" in out.text and "agentgate_calls_total{" in out.text
-        assert 'le="+Inf"' in out.text and "agentgate_duration_seconds_count" in out.text
+        assert (
+            'le="+Inf"' in out.text and "agentgate_duration_seconds_count" in out.text
+        )
         assert all(
             v not in out.text
             for v in (*tokens.values(), key, "alpha", "CANARY", digest("triage")[:16])
@@ -878,3 +886,59 @@ def test_dashboard_alerts_scoped(local):
     for change in [{"team": "beta"}, {"environments": ("prod",)}]:
         other = health(gw, p.model_copy(update=change))
         assert not other["alerts"] and other["calls"] == 0
+
+
+def test_http_budget_recovery_and_audited_search(live, monkeypatch):
+    """Exercise real policy, SQLite and HTTP. Advance only the quota clock."""
+    from types import SimpleNamespace
+
+    from app.agentgate import core
+
+    url, gw, tokens = live
+    ts = time.time()
+    monkeypatch.setattr(
+        core, "time", SimpleNamespace(time=lambda: ts, monotonic=time.monotonic)
+    )
+
+    async def burst(session):
+        nonlocal ts
+        for _ in range(2):
+            # Discovery and invocation share the same budget.
+            await session.list_tools()
+            for i in range(32):
+                reply = await session.call_tool(
+                    "incident_evidence_lookup", {"incident_id": "alpha"}
+                )
+                if i < 29:
+                    assert (
+                        not reply.isError
+                        and reply.structuredContent["environment"] == "dev"
+                    )
+                else:
+                    assert reply.isError and reply.content[0].text == "rate_limited"
+            ts += 60
+
+    async def audit(session):
+        args = {
+            "from_utc": int(ts) - 180,
+            "to_utc": int(ts) + 1,
+            "tool": "audit_log_search",
+        }
+        assert not (
+            await session.call_tool("audit_log_search", args)
+        ).structuredContent["events"]
+        replay = await session.call_tool("audit_log_search", args)
+        assert {r["outcome"] for r in replay.structuredContent["events"]} == {
+            "allowed",
+            "started",
+        }
+
+    asyncio.run(client(url, tokens["triage"], burst))
+    asyncio.run(client(url, tokens["audit"], audit))
+    with gw.connection() as db:
+        assert (
+            db.execute(
+                "SELECT COUNT(*) FROM ag_events WHERE reason='rate_limited'"
+            ).fetchone()[0]
+            == 6
+        )

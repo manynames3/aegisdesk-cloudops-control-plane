@@ -106,11 +106,11 @@ def scoped_window(p, start, end):
         "at>=?",
         "at<?",
         """(environment IN (SELECT value FROM json_each(?)) OR
-           (environment IS NULL AND NOT EXISTS (
+           (environment IS NULL AND (outcome != 'started' OR EXISTS (
                SELECT 1 FROM ag_events related WHERE related.team=ag_events.team
-               AND related.request_id=ag_events.request_id AND related.environment IS NOT NULL
-               AND related.environment NOT IN (SELECT value FROM json_each(?))
-           )))""",
+               AND related.request_id=ag_events.request_id AND related.outcome != 'started'
+               AND (related.environment IS NULL OR related.environment IN (SELECT value FROM json_each(?)))
+           ))))""",
     ]
     values = [
         p.team,
