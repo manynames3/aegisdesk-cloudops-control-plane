@@ -80,7 +80,9 @@ class Gateway(Database):
             raise RuntimeError("AgentGate requires local OPA and an isolated store")
         self.revision = self.policy_digest()
         super().__init__(
-            self.config.dsn(), migrate=self.config.profile != "self-hosted"
+            self.config.dsn(),
+            migrate=self.config.profile != "self-hosted",
+            require_tls=self.config.profile == "self-hosted",
         )
 
     def policy_digest(self):
@@ -180,7 +182,9 @@ class Gateway(Database):
                 self.verifier.keys_now()
             elif not any(g.expires > time.time() for g in registry().values()):
                 return False
-            if not super().ready():
+            if not super().ready(
+                check_runtime_role=self.config.profile == "self-hosted"
+            ):
                 return False
         except (OSError, sqlite3.Error):
             return False

@@ -94,7 +94,9 @@ Use for temporary production access workflows. The control plane should never gr
 
 ## MCP Server
 
-The MCP server lives in `services/mcp-tools` and exposes local fixture payloads over stdio to agent clients. It does not share the hosted API's authentication, OPA, persistence, or incident approval lifecycle. See [Codex MCP Integration](codex-mcp.md) for setup and the production boundary.
+[AgentGate MCP 2.0](agentgate-v2.md) serves governed tools over Streamable HTTP with separate OAuth audiences and PostgreSQL in the shared profile. Review the [deployment checklist](../releases/agentgate-v2.0.0.md) for a self-hosted pilot.
+
+The separate stdio fixture lives in `services/mcp-tools` and exposes local fixture payloads over stdio to agent clients. It does not share the hosted API's authentication, OPA, persistence, or incident approval lifecycle. See [Codex MCP Integration](codex-mcp.md) for setup and the production boundary.
 
 ## Integration Rules
 

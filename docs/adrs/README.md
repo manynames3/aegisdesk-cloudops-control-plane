@@ -17,3 +17,4 @@ This directory records the major architecture decisions for AegisDesk.
 | [ADR-011](011-bounded-cloudwatch-and-audit-retention.md) | Accepted | Add bounded CloudWatch evidence and enforce audit retention |
 | [ADR-012](012-persistent-incident-actions.md) | Accepted; evaluation deployment | Persist team incident cases and require exact-action approval before Jira dispatch |
 | [ADR-013](013-agentgate-mcp.md) | Local rollout | Govern agent access through a separate MCP listener |
+| [ADR-014](014-agentgate-shared.md) | Self-hosted pilot | Share AgentGate state through PostgreSQL and isolate OAuth audiences |

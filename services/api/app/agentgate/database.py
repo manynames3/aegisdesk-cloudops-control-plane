@@ -44,6 +44,34 @@ class Postgres:
         # Only static SQL with qmark placeholders, never interpolate caller values.
         return self.conn.execute(sql.replace("?", "%s"), params)
 
+    def runtime_permissions(self):
+        # Inspect effective grants without mutating evidence or probing with writes.
+        # A rejected operation is not a safe test inside a live transaction.
+        return self.execute("""
+            WITH expected(rel, ins, upd, del) AS (VALUES
+                ('ag_schema',    false, false, false),
+                ('ag_reviews',   false, false, false),
+                ('ag_incidents', false, false, false),
+                ('ag_events',    true,  false, false),
+                ('ag_retries',   true,  false, false),
+                ('ag_requests',  true,  true,  false),
+                ('ag_cursors',   true,  false, true),
+                ('ag_budget',    true,  true,  true)
+            )
+            SELECT bool_and(
+                has_table_privilege(c.oid, 'SELECT')
+                AND NOT pg_has_role(c.relowner, 'USAGE')
+                AND NOT has_schema_privilege(c.relnamespace, 'CREATE')
+                AND NOT has_table_privilege(c.oid, 'TRUNCATE,TRIGGER')
+                AND has_table_privilege(c.oid, 'DELETE') = del
+                AND CASE WHEN ins THEN has_table_privilege(c.oid, 'INSERT')
+                         ELSE NOT has_any_column_privilege(c.oid, 'INSERT') END
+                AND CASE WHEN upd THEN has_table_privilege(c.oid, 'UPDATE')
+                         ELSE NOT has_any_column_privilege(c.oid, 'UPDATE') END
+            ) AS allowed
+            FROM expected JOIN pg_class c ON c.oid = rel::regclass
+        """).fetchone()["allowed"]
+
     def get_case(self, team, incident_id):
         row = self.execute(
             "SELECT payload FROM ag_incidents WHERE team=? AND incident_id=?",
@@ -53,7 +81,8 @@ class Postgres:
 
 
 class Database:
-    def __init__(self, dsn=None, *, migrate=True):
+    def __init__(self, dsn=None, *, migrate=True, require_tls=False):
+        self.require_tls = require_tls
         self.pool = None
         self.dsn = dsn
         if not dsn:
@@ -140,6 +169,9 @@ class Database:
                     else psycopg.connect(self.dsn, **self.options())
                 )
                 with session as conn:
+                    # libpq can ignore sslmode on local sockets.
+                    if self.require_tls and not conn.pgconn.ssl_in_use:
+                        raise OSError("database_tls_required")
                     yield Postgres(conn)
             except (psycopg.Error, PoolTimeout, TooManyRequests):
                 raise OSError("database_unavailable") from None
@@ -163,8 +195,10 @@ class Database:
         with self.connection() as db:
             return db.get_case(team, incident_id)
 
-    def ready(self):
+    def ready(self, *, check_runtime_role=False):
         with self.connection() as db:
+            if check_runtime_role:
+                return isinstance(db, Postgres) and db.runtime_permissions()
             for table in (
                 "ag_reviews",
                 "ag_requests",

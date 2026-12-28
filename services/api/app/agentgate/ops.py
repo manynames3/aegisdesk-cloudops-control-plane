@@ -111,7 +111,7 @@ if __name__ == "__main__":
         config = load()
         if config.profile != "self-hosted":
             raise SystemExit("Requires self-hosted configuration")
-        Database(config.dsn())
+        Database(config.dsn(), require_tls=True)
         print("Schema ready")
         raise SystemExit(0)
     gw = Gateway()

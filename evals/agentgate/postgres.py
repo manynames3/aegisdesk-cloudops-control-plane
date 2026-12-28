@@ -6,6 +6,7 @@ import uuid
 from concurrent.futures import ProcessPoolExecutor
 
 from app.agentgate.core import Blocked, Gateway, Principal
+from app.agentgate.database import Database
 from app.agentgate.dispatch import dispatch
 from app.agentgate.ops import import_incident
 from app.agentgate.simulations import Human, transition
@@ -24,6 +25,15 @@ if __name__ == "__main__":
     gw = Gateway()
     if not gw.dsn or gw.config.profile != "sandbox":
         raise SystemExit("Requires sandbox")
+
+    # The disposable database is plaintext. Never allow the self-hosted path to use it.
+    try:
+        Database(gw.dsn, migrate=False, require_tls=True)
+    except OSError as exc:
+        assert str(exc) == "database_tls_required"
+    else:
+        raise AssertionError("Unencrypted database session accepted")
+    print("Plaintext database session rejected")
 
     def actor(scope, model, role):
         grant = next(g for g in gw.config.identity.grants if g.scope == scope)

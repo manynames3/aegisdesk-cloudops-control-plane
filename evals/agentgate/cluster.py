@@ -304,7 +304,9 @@ def settings(home):
         "--timeout=30s",
     )
     k("delete", "pod/migrate", "secret/owner-ag")
-    sql("""GRANT SELECT ON ALL TABLES IN SCHEMA public TO app_ag;
+    sql("""GRANT USAGE ON SCHEMA public TO app_ag;
+        GRANT SELECT ON ag_schema,ag_events,ag_retries,ag_requests,ag_cursors,
+            ag_budget,ag_reviews,ag_incidents TO app_ag;
         GRANT INSERT ON ag_events,ag_retries,ag_requests,ag_cursors,ag_budget TO app_ag;
         GRANT UPDATE ON ag_requests,ag_budget TO app_ag;
         GRANT DELETE ON ag_cursors,ag_budget TO app_ag;""")
@@ -328,6 +330,75 @@ def install():
         + ",workloadServiceAccount=reader,trustConfigMap=trust",
     )
     k("rollout", "status", "deployment/gate", "--timeout=90s")
+
+
+def verify_database_grants():
+    # Probe a pod directly so losing readiness does not hide the status behind kube-proxy.
+    pod_name = k(
+        "get",
+        "pods",
+        "-l",
+        "app.kubernetes.io/instance=gate",
+        "-o",
+        "jsonpath={.items[0].metadata.name}",
+    )
+
+    def readiness():
+        return k(
+            "exec",
+            "-i",
+            pod_name,
+            "--",
+            "python",
+            "-",
+            HOST,
+            data="""
+import http.client
+import sys
+client = http.client.HTTPConnection("127.0.0.1", 9187, timeout=5)
+client.request("GET", "/readyz", headers={"Host": sys.argv[1]})
+print(client.getresponse().status)
+""",
+        )
+
+    assert readiness() == "200"
+    for change, restore in [
+        (
+            "REVOKE INSERT ON ag_events FROM app_ag",
+            "GRANT INSERT ON ag_events TO app_ag",
+        ),
+        (
+            "GRANT DELETE ON ag_events TO app_ag",
+            "REVOKE DELETE ON ag_events FROM app_ag",
+        ),
+        (
+            "GRANT UPDATE(payload) ON ag_reviews TO app_ag",
+            "REVOKE UPDATE(payload) ON ag_reviews FROM app_ag",
+        ),
+        (
+            "GRANT TRUNCATE ON ag_retries TO app_ag",
+            "REVOKE TRUNCATE ON ag_retries FROM app_ag",
+        ),
+        (
+            "GRANT CREATE ON SCHEMA public TO app_ag",
+            "REVOKE CREATE ON SCHEMA public FROM app_ag",
+        ),
+    ]:
+        sql(change)
+        try:
+            assert readiness() == "503", change
+        finally:
+            sql(restore)
+        assert readiness() == "200", restore
+    k(
+        "wait",
+        "pod",
+        "-l",
+        "app.kubernetes.io/instance=gate",
+        "--for=condition=Ready",
+        "--timeout=30s",
+    )
+    print("Runtime database grant checks failed closed and recovered", flush=True)
 
 
 def client_run(mode, *args):
@@ -547,6 +618,7 @@ def main():
         wait("login")
         install()
         print("Self-hosted installation ready", flush=True)
+        verify_database_grants()
         exercise(home)
 
 
