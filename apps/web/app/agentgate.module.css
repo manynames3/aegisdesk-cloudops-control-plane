@@ -14,7 +14,7 @@
 .gate :focus-visible{outline:3px solid #23847d;outline-offset:3px}
 .gate button:disabled{opacity:.6;cursor:wait}
 .split{display:grid;grid-template-columns:minmax(175px,24%) minmax(0,1fr);gap:clamp(18px,3vw,46px)}
-.split aside{display:grid;align-content:start;gap:12px;max-height:680px;overflow:auto;padding:4px}
+.split aside{display:grid;grid-auto-rows:max-content;align-content:start;gap:12px;max-height:680px;overflow:auto;padding:4px}
 .split aside button{justify-content:space-between;padding:14px;text-align:left}
 .split aside button[aria-pressed=true]{border-color:var(--accent);box-shadow:inset 3px 0 var(--accent);background:#f0f8f7}
 .split aside b,.split aside b+small{width:100%}
@@ -35,7 +35,7 @@
 .search input{min-width:0;flex:1 1 260px}
 .login{padding:30px 0;max-width:500px;display:grid;gap:16px}
 .login input{max-width:100%}
-@media(max-width:950px){.split{grid-template-columns:minmax(0,1fr)}.split aside{max-height:190px}.gate summary small{display:block;float:none}}
+@media(max-width:950px){.split{grid-template-columns:minmax(0,1fr)}.split aside{max-height:260px}.gate summary small{display:block;float:none}}
 @media(max-width:520px){.counts{grid-template-columns:1fr 1fr}.rule code{width:100%}.gate h2{font-size:20px}}
 .activity{margin-bottom:20px;background:#f3f8f8;padding:16px 18px;border-radius:8px}
 .activity>div{display:flex;gap:20px;align-items:center;flex-wrap:wrap}

@@ -15,11 +15,17 @@ const path = require("node:path");
 (async () => {
   const browser = await chromium.launch({channel:process.env.BROWSER_CHANNEL || "chrome"});
   try {
-    const page = await browser.newPage({viewport:{width:1150,height:800}});
+    const desktop = {width:1260,height:875};
+    const page = await browser.newPage({viewport:desktop});
     page.setDefaultTimeout(12000);
     const origin="http://127.0.0.1:9187";
-    const shot = async name => {
-      if (process.env.SCREEN_DIR) await page.screenshot({path:path.join(process.env.SCREEN_DIR,name+".png"),fullPage:true});
+    const shot = async (name, fullPage=false) => {
+      if (!process.env.SCREEN_DIR) return;
+      await page.evaluate(async () => {
+        await document.fonts.ready;
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      });
+      await page.screenshot({path:path.join(process.env.SCREEN_DIR,name+".png"),fullPage,animations:"disabled"});
     };
     await page.goto(origin+"/gateway");
     await page.getByText("Sign in as reviewer").click();
@@ -43,10 +49,22 @@ const path = require("node:path");
     if(process.env.AGENTGATE_TEST_RUN)console.log("Keycloak password, TOTP and reviewer ACR validation passed");
     const approve=page.getByRole("button",{name:"Approve simulation"});
     await approve.waitFor();
+    await page.getByText(/Policy evidence · 11/).waitFor();
+    const state=page.locator("article").getByRole("status");
+    assert.match(await state.innerText(), /pending.*Terraform policy blocked/i);
+    await shot("v2-workspace",true);
+    await page.getByText(/Workspace settings/).click();
     await shot("v2");
-    await page.setViewportSize({width:390,height:844});
-    assert(await page.evaluate(()=>document.body.scrollWidth<=window.innerWidth));
-    await shot("v2-mobile");
+    for (const width of [320,390]) {
+      await page.setViewportSize({width,height:844});
+      assert(await page.evaluate(()=>document.body.scrollWidth<=window.innerWidth));
+      const cards = page.locator("aside button[aria-pressed]");
+      assert(await cards.count() > 0);
+      assert(await cards.evaluateAll(items=>items.every(item=>
+        item.scrollHeight <= item.clientHeight && item.scrollWidth <= item.clientWidth
+      )), "Review queue labels overflow their cards at width " + width);
+    }
+    await shot("v2-mobile",true);
     await approve.click();
     let statuses=[];
     await page.route("**/agentgate/requests/*/simulate", async route=>{
@@ -54,12 +72,24 @@ const path = require("node:path");
       statuses=attempts.map(result=>result.status()).sort();
       await route.fulfill({response:attempts.find(result=>result.ok()) ?? attempts[0]});
     });
+    await page.getByText("Generate report").waitFor();
+    assert.match(await state.innerText(), /approved.*Terraform policy blocked/i);
     await page.getByText("Generate report").click();
     await page.getByText(/No changes applied/).waitFor();
     assert.deepEqual(statuses,[200,409,409,409]);
+    console.log("Concurrent simulation HTTP responses",statuses.join(", "));
+    assert.match(await state.innerText(), /simulated.*Terraform policy blocked/i);
+    await page.setViewportSize({...desktop,height:850});
+    await page.evaluate(()=>window.scrollTo(0,0));
+    await shot("v2-report");
     await page.getByText("View request trace").click();
     await page.getByText("simulated",{exact:true}).first().waitFor();
     await page.getByText(/Gateway activity ·/).waitFor();
+    const outcomes=await page.locator("details summary span").allTextContents();
+    assert.equal(outcomes.filter(x=>x==="simulated").length,1);
+    assert(outcomes.includes("approved"));
+    assert.equal(outcomes.filter(x=>x==="blocked").length,3);
+    await shot("v2-trace",true);
     await page.getByText("Close session").click();
     await page.getByText("Sign in as reviewer").waitFor();
     console.log("Reviewer sign-in, workspace, mobile, single-use report and audit passed");
