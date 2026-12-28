@@ -97,6 +97,7 @@ class Verifier:
                     environments=g.environments,
                     role="manager",
                     expires=c["exp"],
+                    issued_at=c["iat"],
                     client=g.client,
                 )
             return Principal(
@@ -107,6 +108,7 @@ class Verifier:
                 scope=g.scope,
                 role="manager" if g.scope == "audit" else "employee",
                 expires=c["exp"],
+                issued_at=c["iat"],
             )
         except (ValueError, TypeError, KeyError, StopIteration, jwt.PyJWTError):
             raise Blocked("unauthorized") from None

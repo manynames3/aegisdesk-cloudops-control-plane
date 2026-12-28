@@ -7,10 +7,11 @@ import os
 import re
 import sqlite3
 from contextlib import asynccontextmanager
+from functools import partial
 
 import anyio
 import uvicorn
-from app.agentgate import telemetry
+from app.agentgate import access, telemetry
 from app.agentgate.admission import Admission, Busy
 from app.agentgate.core import Blocked, Gateway, authenticate, digest
 from app.agentgate.dispatch import TOOLS, dispatch, visible
@@ -26,7 +27,7 @@ from starlette.routing import Route
 
 def create_app():
     gateway = Gateway()
-    server = Server("agentgate", version="2.0.0")
+    server = Server("agentgate", version="2.1.0")
     origin = gateway.config.origin
     shared = gateway.config.profile != "demo"
     hosts = [origin.split("://")[1]] if shared else ["127.0.0.1:*", "localhost:*"]
@@ -146,11 +147,23 @@ def create_app():
                 if len(headers) != 1 or not headers[0].startswith("Bearer "):
                     raise Blocked()
                 scope["principal"] = await self.admission.verify(
-                    headers[0][7:], gateway.verifier.verify if shared else authenticate
+                    headers[0][7:],
+                    partial(
+                        access.verify,
+                        gateway,
+                        request.client.host if request.client else "",
+                    )
+                    if shared
+                    else authenticate,
                 )
             except Busy:
                 telemetry.reject("admission")
                 return await JSONResponse({"error": "busy"}, 429)(scope, receive, send)
+            except access.AccessUnavailable:
+                telemetry.reject("storage_unavailable")
+                return await JSONResponse({"error": "service_unavailable"}, 503)(
+                    scope, receive, send
+                )
             except OSError:
                 telemetry.reject("identity_unavailable")
                 return await JSONResponse({"error": "identity_unavailable"}, 503)(

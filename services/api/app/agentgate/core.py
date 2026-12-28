@@ -19,7 +19,7 @@ from .config import Env as Environment
 from .config import Name as Identifier
 from .config import Strict as Contract
 from .config import load
-from .database import Database
+from .database import Database, take_budget
 from .identity import Verifier
 
 
@@ -31,6 +31,7 @@ class Principal(Contract):
     scope: Literal["triage", "release", "audit"]
     environments: tuple[Environment, ...] = Field(min_length=1)
     expires: int
+    issued_at: int = Field(default=0, exclude_if=lambda v: v == 0)
 
 
 class Blocked(Exception):
@@ -39,6 +40,15 @@ class Blocked(Exception):
 
 def digest(value: str) -> str:
     return hashlib.sha256(value.encode()).hexdigest()
+
+
+def require_current(db, actor):
+    row = db.execute(
+        "SELECT suspended,cutoff FROM ag_access WHERE team=? AND subject=?",
+        (actor.team, digest(actor.subject)),
+    ).fetchone()
+    if row and (row["suspended"] or actor.issued_at <= row["cutoff"]):
+        raise Blocked("credential_revoked")
 
 
 _registry = TypeAdapter(
@@ -148,12 +158,7 @@ class Gateway(Database):
         with self.connection() as db:
             db.execute('DELETE FROM ag_budget WHERE "window" < ?', (window - 1,))
             for key, limit in budgets:
-                change = db.execute(
-                    """INSERT INTO ag_budget VALUES(?,?,1)
-                    ON CONFLICT(bucket,"window") DO UPDATE SET used=ag_budget.used+1 WHERE ag_budget.used < ?""",
-                    (key, window, limit),
-                )
-                if not change.rowcount:
+                if not take_budget(db, key, window, limit):
                     raise Blocked("rate_limited")
 
     def authorize(self, principal, tool, environment, team=None):

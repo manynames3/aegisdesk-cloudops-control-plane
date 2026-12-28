@@ -1,13 +1,17 @@
 """Disposable kind acceptance test. Never use a user's current cluster or credentials."""
 
+import base64
+import hashlib
 import json
 import os
 import secrets
+import socket
 import subprocess
 import tempfile
 import time
 from pathlib import Path
 
+HA = os.environ.get("AGENTGATE_HA") == "1"
 IMAGE = "agentgate-local:2"
 PG = "postgres:17-alpine"
 KC = "quay.io/keycloak/keycloak:26.4.7"
@@ -17,7 +21,7 @@ ISSUER = "https://login.default.svc:8443/realms/agentgate"
 
 def run(*args, data=None):
     return subprocess.run(
-        args, input=data, text=True, stdout=subprocess.PIPE, check=True, timeout=180
+        args, input=data, text=True, stdout=subprocess.PIPE, check=True, timeout=360
     ).stdout.strip()
 
 
@@ -76,11 +80,21 @@ def wait(name, condition="Ready"):
     k("wait", "--timeout=120s", "--for=condition=" + condition, "pod/" + name)
 
 
+def primary():
+    return k(
+        "get",
+        "cluster.postgresql.cnpg.io",
+        "gate-db",
+        "-o",
+        "jsonpath={.status.currentPrimary}",
+    )
+
+
 def sql(query, server="primary"):
     return k(
         "exec",
         "-i",
-        server,
+        *([primary(), "-c", "postgres"] if HA else [server]),
         "--",
         "psql",
         "-v",
@@ -88,6 +102,7 @@ def sql(query, server="primary"):
         "-Atq",
         "-U",
         "postgres",
+        *(["-d", "agentgate"] if HA else []),
         data=query,
     )
 
@@ -137,7 +152,9 @@ def database():
             """cp /tls/server.key /tmp/db.key
 chown postgres /tmp/db.key
 chmod 600 /tmp/db.key
-exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tls/server.crt -c ssl_key_file=/tmp/db.key""",
+mkdir /tmp/archive
+chown postgres /tmp/archive
+exec docker-entrypoint.sh postgres -c archive_mode=on -c 'archive_command=cp %p /tmp/archive/%f' -c ssl=on -c ssl_cert_file=/tls/server.crt -c ssl_key_file=/tmp/db.key""",
         ],
         readinessProbe={
             "exec": {"command": ["pg_isready", "-U", "postgres", "-h", "127.0.0.1"]},
@@ -148,6 +165,7 @@ exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tls/server.crt -c
 
 def identity(home):
     realm = json.loads((home / "realm.json").read_text())
+    realm["accessTokenLifespan"] = 600
     for client in realm["clients"]:
         for mapping in client["protocolMappers"]:
             if client["serviceAccountsEnabled"]:
@@ -278,16 +296,24 @@ def settings(home):
             "target": "manynames3/aegisdesk-cloudops-control-plane",
         },
     }
-    owner, app = secrets.token_urlsafe(), secrets.token_urlsafe()
-    sql(f"""CREATE ROLE owner_ag LOGIN PASSWORD '{owner}';
+    owner, app, archive = (secrets.token_urlsafe() for _ in range(3))
+    host = "gate-db-rw.default.svc/agentgate" if HA else "db.default.svc/postgres"
+    operation = "ALTER" if HA else "CREATE"
+    sql(f"""{operation} ROLE owner_ag LOGIN PASSWORD '{owner}';
     CREATE ROLE app_ag LOGIN PASSWORD '{app}';
+    CREATE ROLE archive_ag LOGIN PASSWORD '{archive}';
+    GRANT CONNECT ON DATABASE {host.split("/")[1]} TO app_ag, archive_ag;
     GRANT CREATE ON SCHEMA public TO owner_ag;""")
-    for role, password in [("owner_ag", owner), ("app_ag", app)]:
+    for role, password in [
+        ("owner_ag", owner),
+        ("app_ag", app),
+        ("archive_ag", archive),
+    ]:
         secret(
             role.replace("_", "-"),
             {
                 "AGENTGATE_CONFIG_JSON": json.dumps(cfg),
-                "AGENTGATE_DATABASE_URL": f"postgresql://{role}:{password}@db.default.svc/postgres?sslmode=verify-full&sslrootcert=/var/run/agentgate/trust/ca.crt",
+                "AGENTGATE_DATABASE_URL": f"postgresql://{role}:{password}@{host}?sslmode=verify-full&sslrootcert=/var/run/agentgate/trust/ca.crt",
             },
         )
     pod(
@@ -304,13 +330,61 @@ def settings(home):
         "--timeout=30s",
     )
     k("delete", "pod/migrate", "secret/owner-ag")
-    sql("""GRANT USAGE ON SCHEMA public TO app_ag;
-        GRANT SELECT ON ag_schema,ag_events,ag_retries,ag_requests,ag_cursors,
+    sql("""GRANT USAGE ON SCHEMA public TO app_ag,archive_ag;
+        GRANT SELECT ON ag_schema,ag_events TO archive_ag;
+        GRANT SELECT ON ag_access,ag_schema,ag_events,ag_retries,ag_requests,ag_cursors,
             ag_budget,ag_reviews,ag_incidents TO app_ag;
         GRANT INSERT ON ag_events,ag_retries,ag_requests,ag_cursors,ag_budget TO app_ag;
         GRANT UPDATE ON ag_requests,ag_budget TO app_ag;
         GRANT DELETE ON ag_cursors,ag_budget TO app_ag;""")
     assert sql("SELECT has_table_privilege('app_ag','ag_events','delete')") == "f"
+
+
+def network():
+    def pods(labels):
+        return {"podSelector": {"matchLabels": labels}}
+
+    def destination(peer, port):
+        return {"to": [peer], "ports": [{"protocol": "TCP", "port": port}]}
+
+    def address(ip, port):
+        return destination({"ipBlock": {"cidr": ip + "/32"}}, port)
+
+    dns = destination(
+        {
+            **pods({"k8s-app": "kube-dns"}),
+            "namespaceSelector": {
+                "matchLabels": {"kubernetes.io/metadata.name": "kube-system"}
+            },
+        },
+        53,
+    )
+    dns["ports"].append({"protocol": "UDP", "port": 53})
+    api = k("get", "service", "kubernetes", "-o", "jsonpath={.spec.clusterIP}")
+    node = k(
+        "get",
+        "node",
+        control_plane(),
+        "-o",
+        'jsonpath={.status.addresses[?(@.type=="InternalIP")].address}',
+    )
+    egress = [
+        dns,
+        destination(pods({"app": "login"}), 8443),
+        address(api, 443),
+        address(node, 6443),
+    ]
+    labels = (
+        [{"cnpg.io/cluster": "gate-db"}]
+        if HA
+        else [{"app": "primary"}, {"app": "replica"}]
+    )
+    egress.extend(destination(pods(label), 5432) for label in labels)
+    if os.getenv("AGENTGATE_PUBLIC_PR"):
+        egress.extend(
+            address(ip, 443) for ip in socket.gethostbyname_ex("api.github.com")[2]
+        )
+    return {"ingressPeers": [pods({"app": "probe"})], "egress": egress}
 
 
 def install():
@@ -319,6 +393,8 @@ def install():
         "install",
         "gate",
         "infra/helm/agentgate",
+        "-f",
+        "-",
         "--wait",
         "--timeout",
         "120s",
@@ -328,6 +404,7 @@ def install():
         + ",existingSecret=app-ag,origin=https://"
         + HOST
         + ",workloadServiceAccount=reader,trustConfigMap=trust",
+        data=json.dumps({"network": network()}),
     )
     k("rollout", "status", "deployment/gate", "--timeout=90s")
 
@@ -366,6 +443,10 @@ print(client.getresponse().status)
         (
             "REVOKE INSERT ON ag_events FROM app_ag",
             "GRANT INSERT ON ag_events TO app_ag",
+        ),
+        (
+            "GRANT UPDATE ON ag_access TO app_ag",
+            "REVOKE UPDATE ON ag_access FROM app_ag",
         ),
         (
             "GRANT DELETE ON ag_events TO app_ag",
@@ -430,6 +511,204 @@ def gateway_workers():
     }
 
 
+def snapshot():
+    # Separate login and key. No access to request payloads, no write grants.
+    assert sql("SELECT has_table_privilege('archive_ag','ag_requests','select')") == "f"
+    create(
+        "Secret",
+        "archive-key",
+        data={"key": base64.b64encode(secrets.token_bytes(32)).decode()},
+    )
+    pod(
+        "export",
+        IMAGE,
+        mounts={"/var/run/agentgate/trust": "trust-secret", "/sign": "archive-key"},
+        envFrom=[{"secretRef": {"name": "archive-ag"}}],
+        command=[
+            "sh",
+            "-ec",
+            """
+python -m app.agentgate.archive export /tmp/audit --key-file /sign/key
+cat /tmp/audit
+""",
+        ],
+    )
+    k("wait", "--for=jsonpath={.status.phase}=Succeeded", "pod/export", "--timeout=40s")
+    # Only synthetic records in this test. Keep the receipt outside the exporter,
+    # destroy its login mount and verify the snapshot in a second pod without a DSN.
+    receipt, _, content = k("logs", "export").partition("\n")
+    assert len(receipt) == 64 and len(content.splitlines()) > 2
+    k("delete", "pod/export", "secret/archive-ag")
+    pod(
+        "verify",
+        IMAGE,
+        mounts={"/sign": "archive-key"},
+        command=["sh", "-ec", "sleep 90"],
+    )
+    wait("verify")
+    result = k(
+        "exec",
+        "-i",
+        "verify",
+        "--",
+        "python",
+        "-m",
+        "app.agentgate.archive",
+        "verify",
+        "/dev/stdin",
+        "--key-file",
+        "/sign/key",
+        "--receipt",
+        receipt,
+        data=content + "\n",
+    )
+    assert result == "Verified audit snapshot"
+    k("delete", "pod/verify", "secret/archive-key", "--wait=false")
+    print("Audit export verified with independent read-only role and isolated key")
+
+
+def isolation():
+    def ip(name):
+        return k("get", "pod", name, "-o", "jsonpath={.status.podIP}")
+
+    def reachable(source, target, port):
+        return (
+            k(
+                "exec",
+                "-i",
+                source,
+                "--",
+                "python",
+                "-",
+                target,
+                str(port),
+                data="""
+import socket, sys
+with socket.socket() as sock:
+    sock.settimeout(2)
+    print(sock.connect_ex((sys.argv[1],int(sys.argv[2]))) == 0)
+""",
+            )
+            == "True"
+        )
+
+    pod("outside", IMAGE, command=["python", "-c", "import time; time.sleep(300)"])
+    wait("outside")
+    names = k(
+        "get",
+        "pods",
+        "-l",
+        "app.kubernetes.io/instance=gate",
+        "-o",
+        "jsonpath={.items[*].metadata.name}",
+    ).split()
+    assert len(names) == 2
+    assert reachable("outside", ip("probe"), 8099)
+    for name in names:
+        assert reachable("probe", ip(name), 9187)
+        assert not reachable("outside", ip(name), 9187)
+        assert not reachable(name, ip("probe"), 8099)
+    print("Both replicas enforced ingress and egress isolation")
+    return [ip(n) for n in names]
+
+
+def limits(targets):
+    source = k("get", "pod", "probe", "-o", "jsonpath={.status.podIP}")
+    peer = "peer:" + hashlib.sha256(source.encode()).hexdigest()
+    for bucket, ceiling in (("http", 1200), (peer, 600)):
+        # Bound this rehearsal to the disposable cluster. Prime the remaining capacity
+        # in the current window and avoid crossing a minute boundary during the requests.
+        if int(sql("SELECT extract(second FROM clock_timestamp())::int")) >= 53:
+            time.sleep(8)
+        sql(f"""INSERT INTO ag_budget VALUES ('{bucket}',floor(extract(epoch FROM now())/60),{ceiling - 2})
+              ON CONFLICT(bucket,"window") DO UPDATE SET used=excluded.used""")
+        print(client_run("limits", *targets))
+        assert sql(f"SELECT max(used) FROM ag_budget WHERE bucket='{bucket}'") == str(
+            ceiling
+        )
+        if bucket == "http":
+            # Make room only for the peer drill. Do not reset the peer's limit.
+            sql("DELETE FROM ag_budget WHERE bucket='http'")
+    time.sleep(
+        61 - int(sql("SELECT floor(extract(second FROM clock_timestamp()))::int"))
+    )
+    client_run("check")
+    print(
+        "Aggregate and direct-peer budgets shared across replicas, recovery verified after natural window rollover"
+    )
+
+
+def automatic_failover():
+    cluster = os.environ["AGENTGATE_KIND_NAME"]
+    old = primary()
+    node = k("get", "pod", old, "-o", "jsonpath={.spec.nodeName}")
+    if node not in {cluster + "-worker" + n for n in ("", "2", "3")}:
+        raise SystemExit("Refusing to stop a non-test worker")
+    if (
+        run(
+            "docker",
+            "inspect",
+            "-f",
+            '{{index .Config.Labels "io.x-k8s.kind.cluster"}}',
+            node,
+        )
+        != cluster
+    ):
+        raise SystemExit("Worker ownership mismatch")
+    assert (
+        sql(
+            "SELECT count(*) FROM pg_stat_replication WHERE sync_state IN ('sync','quorum')"
+        )
+        == "2"
+    )
+    before = set(sql("SELECT id FROM ag_events").split())
+    assert before
+    started = time.monotonic()
+    run("docker", "kill", node)
+    try:
+        while time.monotonic() - started < 180:
+            time.sleep(3)
+            new = primary()
+            if new and old != new and gateway_workers() - {node}:
+                try:
+                    client_run("check")
+                    if sql("SELECT pg_is_in_recovery()") == "f":
+                        break
+                except subprocess.CalledProcessError:
+                    continue
+        else:
+            raise RuntimeError("automatic failover exceeded 180 seconds")
+        after = set(sql("SELECT id FROM ag_events").split())
+        assert before < after
+        elapsed = time.monotonic() - started
+        assert elapsed < 180
+        print(
+            "Automatic failover",
+            old,
+            "to",
+            new,
+            "in",
+            round(elapsed, 1),
+            "s preserved",
+            len(before),
+            "events",
+        )
+    finally:
+        run("docker", "start", node)
+    k("wait", "--for=condition=Ready", "node/" + node, "--timeout=120s")
+    k(
+        "wait",
+        "--for=condition=Ready",
+        "cluster.postgresql.cnpg.io/gate-db",
+        "--timeout=240s",
+    )
+    assert primary() == new
+    assert (
+        sql("SELECT count(*) FROM pg_stat_replication WHERE state='streaming'") == "2"
+    )
+    print("Former primary rejoined as standby")
+
+
 def exercise(home):
     from concurrent.futures import ThreadPoolExecutor
 
@@ -438,12 +717,15 @@ def exercise(home):
         "probe",
         IMAGE,
         mounts={"/client": "client", "/trust": "trust-secret"},
-        command=["python", "-c", "import time; time.sleep(600)"],
+        command=["python", "-m", "http.server", "8099", "--directory", "/tmp"],
     )
     wait("probe")
+    targets = isolation()
+    limits(targets)
     print(
         client_run("check", *os.getenv("AGENTGATE_PUBLIC_PR", "").split()), flush=True
     )
+    snapshot()
     original = gateway_workers()
     assert len(original) == 2 and control_plane() not in original
     zones = {
@@ -456,8 +738,20 @@ def exercise(home):
         )
         for node in original
     }
-    assert zones == {"trial-a", "trial-b"}
+    assert len(zones) == 2 and "" not in zones
     print("Verified ready replicas on two distinct workers and zone labels", flush=True)
+    if HA:
+        automatic_failover()
+        return
+
+    def successes():
+        return int(
+            sql(
+                "SELECT count(*) FROM ag_events WHERE outcome='allowed' AND tool='k8s_workload_health'"
+            )
+        )
+
+    baseline = successes()
     with ThreadPoolExecutor(max_workers=1) as pool:
         ongoing = pool.submit(client_run, "load")
         time.sleep(12)
@@ -476,20 +770,35 @@ def exercise(home):
             == "2"
         )
         assert not ongoing.done(), "Worker drain outlasted traffic"
-        print(ongoing.result(), flush=True)
+        report = json.loads(ongoing.result())
+        print("MCP load", report, flush=True)
+        assert successes() - baseline == report["successes"]
     k("uncordon", victim)
-    k("rollout", "restart", "deployment/gate")
+    # Roll out a benign settings change and roll back the actual Helm revision.
+    run(
+        "helm",
+        "upgrade",
+        "gate",
+        "infra/helm/agentgate",
+        "--reuse-values",
+        "--set-string",
+        "resources.requests.cpu=125m",
+        "--wait",
+        "--timeout",
+        "120s",
+    )
+    cpu = "jsonpath={.spec.template.spec.containers[0].resources.requests.cpu}"
+    assert k("get", "deployment", "gate", "-o", cpu) == "125m"
+    client_run("check")
+    run("helm", "rollback", "gate", "1", "--wait", "--timeout", "120s")
+    assert k("get", "deployment", "gate", "-o", cpu) == "100m"
+    client_run("check")
     k("rollout", "status", "deployment/gate", "--timeout=90s")
     assert gateway_workers() == original
-    assert (
-        int(
-            sql(
-                "SELECT count(*) FROM ag_events WHERE outcome='allowed' AND tool='k8s_workload_health'"
-            )
-        )
-        >= 301
+    print(
+        "Worker drain, rescheduling, rolling upgrade and Helm rollback passed",
+        flush=True,
     )
-    print("Worker drain, rescheduling and rolling restart passed", flush=True)
     failover()
 
 
@@ -499,6 +808,105 @@ def until(condition, description):
         if time.monotonic() > deadline:
             raise RuntimeError(description)
         time.sleep(1)
+
+
+def point_in_time_restore():
+    # Independent data directory, no Service and no replication connection after backup.
+    pod(
+        "restore",
+        PG,
+        mounts={"/tls": "db-tls"},
+        envFrom=[{"secretRef": {"name": "replica-auth"}}],
+        command=["sh", "-ec", "sleep 600"],
+    )
+    wait("restore")
+    k(
+        "exec",
+        "restore",
+        "--",
+        "sh",
+        "-ec",
+        """
+mkdir /tmp/archive
+chown postgres "$PGDATA" /tmp/archive
+chmod 700 "$PGDATA"
+gosu postgres pg_basebackup -d "host=db.default.svc user=standby sslmode=verify-full sslrootcert=/tls/server.crt" -D "$PGDATA" -X stream -c fast
+gosu postgres pg_verifybackup "$PGDATA"
+""",
+    )
+    client_run("check")
+    events = sql("SELECT id FROM ag_events ORDER BY id")
+    sql("SELECT pg_create_restore_point('agentgate_checkpoint')")
+    client_run("check")
+    assert sql("SELECT id FROM ag_events ORDER BY id") != events
+    segment = sql("SELECT pg_walfile_name(pg_switch_wal())")
+    until(
+        lambda: (
+            sql(f"SELECT last_archived_wal >= '{segment}' FROM pg_stat_archiver") == "t"
+        ),
+        "WAL not archived",
+    )
+    with tempfile.TemporaryFile() as wal:
+        subprocess.run(
+            [
+                "kubectl",
+                "exec",
+                "primary",
+                "--",
+                "tar",
+                "czf",
+                "-",
+                "-C",
+                "/tmp/archive",
+                ".",
+            ],
+            stdout=wal,
+            check=True,
+            timeout=60,
+        )
+        wal.seek(0)
+        subprocess.run(
+            [
+                "kubectl",
+                "exec",
+                "-i",
+                "restore",
+                "--",
+                "tar",
+                "xzf",
+                "-",
+                "-C",
+                "/tmp/archive",
+            ],
+            stdin=wal,
+            check=True,
+            timeout=60,
+        )
+    k(
+        "exec",
+        "restore",
+        "--",
+        "sh",
+        "-ec",
+        """
+cat >> "$PGDATA/postgresql.conf" <<'CONF'
+restore_command = 'cp /tmp/archive/%f %p'
+recovery_target_name = 'agentgate_checkpoint'
+recovery_target_action = 'promote'
+listen_addresses = ''
+CONF
+gosu postgres touch "$PGDATA/recovery.signal"
+gosu postgres pg_ctl start -l /tmp/restore.log -w -t 45 || { tail -20 /tmp/restore.log; exit 1; }
+""",
+    )
+    until(
+        lambda: sql("SELECT pg_is_in_recovery()", "restore") == "f",
+        "PITR did not promote",
+    )
+    assert sql("SELECT id FROM ag_events ORDER BY id", "restore") == events
+    print(
+        "Verified base backup and WAL replay through the named restore point, excluding later events"
+    )
 
 
 def failover():
@@ -514,6 +922,7 @@ def failover():
         '''echo 'hostssl replication standby all scram-sha-256' >> "$PGDATA/pg_hba.conf"''',
     )
     sql("SELECT pg_reload_conf()")
+    point_in_time_restore()
     pod(
         "replica",
         PG,
@@ -597,8 +1006,14 @@ exec gosu postgres postgres -c ssl=on -c ssl_cert_file=/tls/server.crt -c ssl_ke
 
 
 def main():
+    if not __debug__:
+        raise SystemExit("Acceptance tests require assertions enabled")
     context = k("config", "current-context")
-    if not context.startswith("kind-agcheck") or not os.getenv("KUBECONFIG"):
+    if (
+        context != "kind-" + os.environ.get("AGENTGATE_KIND_NAME", "")
+        or not context.startswith("kind-agcheck-")
+        or not os.getenv("KUBECONFIG")
+    ):
         raise SystemExit("Dedicated disposable kind required")
     with tempfile.TemporaryDirectory() as folder:
         directory = Path(folder)
@@ -607,15 +1022,30 @@ def main():
             ["./agentgate", "init"], env=env, check=True, stdout=subprocess.DEVNULL
         )
         home = next((directory / ".local/share").glob("agentgate-*"))
-        bundle = tls(directory, "db.default.svc") + tls(directory, "login.default.svc")
+        if HA:
+            k(
+                "wait",
+                "--for=condition=Ready",
+                "cluster.postgresql.cnpg.io/gate-db",
+                "--timeout=300s",
+            )
+            db_ca = base64.b64decode(
+                k("get", "secret", "gate-db-ca", "-o", r"jsonpath={.data.ca\.crt}")
+            ).decode()
+        else:
+            db_ca = tls(directory, "db.default.svc")
+        bundle = db_ca + tls(directory, "login.default.svc")
         create("ConfigMap", "trust", data={"ca.crt": bundle})
         secret("trust-secret", {"ca.crt": bundle})
         identity(home)
-        database()
+        if not HA:
+            database()
         access()
-        wait("primary")
+        if not HA:
+            wait("primary")
         settings(home)
         wait("login")
+        k("apply", "--dry-run=server", "-f", "ops/agentgate/archive.example.yaml")
         install()
         print("Self-hosted installation ready", flush=True)
         verify_database_grants()

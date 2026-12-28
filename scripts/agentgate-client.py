@@ -114,7 +114,7 @@ def launch(root, roles):
         ]
         env = {"PATH": "/usr/bin:/bin"}
     elif sys.platform == "linux":
-        image = "agentgate-sdk:2.0.0"
+        image = "agentgate-sdk:2.1.0"
         subprocess.run(
             [
                 "docker",

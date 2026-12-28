@@ -58,7 +58,7 @@ def search(call, args):
     binding = digest(
         json.dumps(
             [
-                p.model_dump(mode="json", exclude={"expires"}),
+                p.model_dump(mode="json", exclude={"expires", "issued_at"}),
                 args.model_dump(exclude={"cursor"}),
             ],
             sort_keys=True,

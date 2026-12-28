@@ -42,3 +42,29 @@ tests:
           - exp_labels: {severity: warning}
             exp_annotations:
               summary: Check the credential registry, token issuer and client configuration.
+  - interval: 15s
+    input_series:
+      - series: 'agentgate_rejected_total{job="agentgate",outcome="admission"}'
+        values: '0 1 1 1'
+      - series: 'agentgate_rejected_total{job="agentgate",outcome="overload"}'
+        values: '0 0 1 1'
+      - series: 'agentgate_rejected_total{job="agentgate",outcome="quota"}'
+        values: '0 0 0 1'
+      - series: 'agentgate_rejected_total{job="agentgate",outcome="storage_unavailable"}'
+        values: '0 0 0 1'
+    alert_rule_test:
+      - eval_time: 30s
+        alertname: AgentGateAdmissionPressure
+        exp_alerts: []
+      - eval_time: 45s
+        alertname: AgentGateAdmissionPressure
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: Check shared authentication budgets, ingress rates and listener capacity.
+      - eval_time: 45s
+        alertname: AgentGateRequestFailures
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: Inspect PostgreSQL availability, pool pressure and request deadlines.

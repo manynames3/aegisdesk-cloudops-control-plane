@@ -92,7 +92,7 @@ async def client(url, token, check):
         streamable_http_client(url, http_client=http) as (read, write, _),
         ClientSession(read, write) as session,
     ):
-        assert (await session.initialize()).serverInfo.version == "2.0.0"
+        assert (await session.initialize()).serverInfo.version == "2.1.0"
         await check(session)
 
 
@@ -739,7 +739,11 @@ def test_cursor_bound_to_grants_and_filter(local, monkeypatch):
     ]:
         with pytest.raises(Blocked, match="invalid_cursor"):
             search(Call(gw, p.model_copy(update=change), call.tool), next_page)
-    renewed = Call(gw, p.model_copy(update={"expires": p.expires + 10}), call.tool)
+    renewed = Call(
+        gw,
+        p.model_copy(update={"expires": p.expires + 10, "issued_at": end - 1}),
+        call.tool,
+    )
     assert search(renewed, next_page).events[0].outcome == "started"
     monkeypatch.setattr(time, "time", lambda: end + 301)
     with pytest.raises(Blocked, match="invalid_cursor"):

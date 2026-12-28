@@ -100,9 +100,19 @@ def seed(gw):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument(
-        "operation", choices=["seed", "prune", "doctor", "import-incident", "migrate"]
+        "operation",
+        choices=[
+            "seed",
+            "prune",
+            "doctor",
+            "import-incident",
+            "migrate",
+            "suspend",
+            "resume",
+        ],
     )
     parser.add_argument("--team")
+    parser.add_argument("--subject")
     args = parser.parse_args()
     if args.operation == "migrate":
         from .config import load
@@ -115,7 +125,17 @@ if __name__ == "__main__":
         print("Schema ready")
         raise SystemExit(0)
     gw = Gateway()
-    if args.operation == "seed":
+    if args.operation in {"suspend", "resume"}:
+        from .access import set_access
+
+        try:
+            set_access(gw, args.team, args.subject, args.operation == "suspend")
+        except ValueError:
+            raise SystemExit(
+                "Supply the exact team and subject of a configured grant"
+            ) from None
+        print("Access state committed")
+    elif args.operation == "seed":
         seed(gw)
     elif args.operation == "import-incident":
         try:

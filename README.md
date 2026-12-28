@@ -1,7 +1,7 @@
 ![AegisDesk with AgentGate MCP. Give agents evidence. Keep control of changes.](docs/assets/aegisdesk.svg)
 
 <p align="center">
-  <a href="#agentgate-20"><strong>Run locally</strong></a> &nbsp;·&nbsp;
+  <a href="#agentgate-21"><strong>Run locally</strong></a> &nbsp;·&nbsp;
   <a href="#one-approval-four-simultaneous-attempts"><strong>See the test results</strong></a> &nbsp;·&nbsp;
   <a href="docs/evidence/agentgate.mp4"><strong>Watch 65s demo</strong></a> &nbsp;·&nbsp;
   <a href="https://d27myiy7bbj1rz.cloudfront.net">AWS preview</a>
@@ -24,7 +24,7 @@ A database replacement, public ingress and broad IAM permissions show up in a Te
 
 **The plan stays blocked.** Approval authorizes one impact report. AgentGate has no infrastructure write tools.
 
-## AgentGate 2.0
+## AgentGate 2.1
 
 **Try the whole review loop on your laptop.** One command starts the gateway, PostgreSQL, Keycloak and fictional Kubernetes, GitHub and CloudWatch endpoints. The verification command exercises all nine tools and leaves a request for you to review.
 
@@ -113,7 +113,7 @@ The triage role can read three tools. Only the release role can request a simula
 | | AgentGate MCP | AegisDesk workspace |
 | --- | --- | --- |
 | **Best for** | Testing what a coding agent can see and request | Walking through an incident with operators and approvers |
-| **Where** | [Team sandbox](#agentgate-20) or [SQLite demo](#try-agentgate) | [AWS evaluation](https://d27myiy7bbj1rz.cloudfront.net) or [Docker Compose](#local-run) |
+| **Where** | [Team sandbox](#agentgate-21) or [SQLite demo](#try-agentgate) | [AWS evaluation](https://d27myiy7bbj1rz.cloudfront.net) or [Docker Compose](#local-run) |
 | **Try** | Review a blocked Terraform change and generate one simulated report | Inspect a team queue, switch reviewer roles and replay a policy decision |
 | **Scope** | v2 sandbox or SQLite demo · simulation only | Evaluation personas · hosted live Jira and CloudWatch workflows remain unverified |
 
@@ -123,6 +123,8 @@ The AWS evaluation does **not** host AgentGate. For a self-hosted pilot, start w
 
 [![CI](https://github.com/manynames3/aegisdesk-cloudops-control-plane/actions/workflows/ci.yml/badge.svg)](https://github.com/manynames3/aegisdesk-cloudops-control-plane/actions/workflows/ci.yml)
 [![MIT License](https://img.shields.io/badge/license-MIT-126b68)](LICENSE)
+
+**[New in 2.1](docs/releases/agentgate-v2.1.0.md)** · Suspend a compromised identity across replicas, verify tamper-evident audit snapshots offline and restrict gateway traffic with a default-deny network policy. The optional CloudNativePG profile adds automatic database failover. Existing PostgreSQL installations remain supported.
 
 The [v2 workflow](.github/workflows/ci.yml) tests a Keycloak password and one-time code, concurrent approvals and a PostgreSQL restore. It also scans the runtime image and [installs two replicas in Kubernetes](docs/integrations/agentgate-v2.md#exercise-the-deployment), drains a worker under traffic and promotes a database standby. The [release boundary](docs/integrations/agentgate-v2.md#release-boundary) explains what still requires a customer pilot.
 
@@ -143,7 +145,7 @@ Local evaluations use a bundled snapshot. [Reproduce the TerraGate exchange](doc
 - **Operational visibility.** The [activity panel and Prometheus rules](docs/integrations/agentgate.md#operations) cover calls, throttling, latency and availability. Local administrators retain control over the SQLite file.
 - **Incident response.** AegisDesk separately supports an [independent Jira approval workflow](docs/operations/incident-workflow.md). An uncertain dispatch must be reconciled before another attempt.
 
-[Architecture](docs/architecture.md) · [Security model](docs/security/security-overview.md) · [Threat model](docs/security/threat-model.md) · [AgentGate 2.0 deployment checklist](docs/releases/agentgate-v2.0.0.md) · [1.0 release notes](docs/releases/agentgate-v1.0.0.md)
+[Architecture](docs/architecture.md) · [Security model](docs/security/security-overview.md) · [Threat model](docs/security/threat-model.md) · [AgentGate 2.1 deployment checklist](docs/releases/agentgate-v2.1.0.md) · [1.0 release notes](docs/releases/agentgate-v1.0.0.md)
 
 </details>
 

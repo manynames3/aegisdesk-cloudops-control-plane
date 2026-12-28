@@ -6,7 +6,15 @@ from typing import Literal
 
 from pydantic import PositiveInt
 
-from .core import Blocked, Call, Contract, Identifier, Principal, digest
+from .core import (
+    Blocked,
+    Call,
+    Contract,
+    Identifier,
+    Principal,
+    digest,
+    require_current,
+)
 from .database import field, placeholders
 from .snapshots import MAX_AGE, Review, Snapshot, load_current
 
@@ -84,6 +92,8 @@ def create(call, args):
     key = digest(json.dumps([p.team, p.subject, p.client, args.idempotency_key]))
     with gw.connection() as db:
         gw.begin(db, p.team)
+        if gw.dsn:
+            require_current(db, p)
         review = load_current(db, p.team, args.review_id)
         require_release(gw, p, review)
         call.environment = review.environment
@@ -171,10 +181,6 @@ def invalidate(gateway, db, team, review_id):
         (team, review_id),
     ).fetchall()
     for row in rows:
-        db.execute(
-            "UPDATE ag_requests SET status='invalidated',version=version+1 WHERE id=?",
-            (row["id"],),
-        )
         importer = Human(
             subject="importer",
             role="admin",
@@ -185,7 +191,15 @@ def invalidate(gateway, db, team, review_id):
                 Binding.model_validate_json(row["payload"]).review.environment,
             ),
         )
-        event(gateway, db, row, importer, "invalidated", "revision_changed")
+        invalidate_request(gateway, db, row, importer, "revision_changed")
+
+
+def invalidate_request(gateway, db, row, actor, reason):
+    db.execute(
+        "UPDATE ag_requests SET status='invalidated',version=version+1 WHERE id=?",
+        (row["id"],),
+    )
+    event(gateway, db, row, actor, "invalidated", reason)
 
 
 def effective_status(row, bound, gw):
@@ -228,6 +242,8 @@ def find(db, human, request_id):
 def transition(gw, human, request_id, version, action):
     with gw.connection() as db:
         gw.begin(db, human.team)
+        if gw.dsn:
+            require_current(db, human)
         row = find(db, human, request_id)
         bound = Binding.model_validate_json(row["payload"])
         if human.subject == bound.principal.subject:
@@ -244,6 +260,8 @@ def transition(gw, human, request_id, version, action):
         if gw.authorize(human, action, bound.review.environment).decision != "allow":
             raise Blocked("review_forbidden")
         if action in {"approve", "simulate"}:
+            if gw.dsn:
+                require_current(db, bound.principal)
             if not gw.active(bound.principal):
                 raise Blocked("requester_revoked")
             require_release(gw, bound.principal, bound.review)
