@@ -27,7 +27,7 @@ A database replacement, public ingress and broad IAM permissions show up in a Te
 
 **Try the whole review loop on your laptop.** One command starts the gateway, PostgreSQL, Keycloak and fictional Kubernetes, GitHub and CloudWatch endpoints. The verification command exercises all nine tools and leaves a request for you to review.
 
-Use Python 3.12, Node 22, npm and Docker Compose on macOS or Linux. On a fresh clone, switch to `feature/agentgate-v2` while the changes are under review.
+Use Python 3.12, Node 22, npm and Docker Compose on macOS or Linux. Run these commands from the repository root.
 
 ```sh
 ./agentgate up
@@ -58,7 +58,6 @@ npm run demo:agentgate
 ```sh
 git clone https://github.com/manynames3/aegisdesk-cloudops-control-plane.git
 cd aegisdesk-cloudops-control-plane
-test -f scripts/agentgate.sh || git switch --track origin/feature/agentgate-mcp
 npm run demo:agentgate
 ```
 
@@ -121,7 +120,7 @@ Local evaluations use a bundled snapshot. [Reproduce the TerraGate exchange](doc
 - **Operational visibility.** The [activity panel and Prometheus rules](docs/integrations/agentgate.md#operations) cover calls, throttling, latency and availability. Local administrators retain control over the SQLite file.
 - **Incident response.** AegisDesk separately supports an [independent Jira approval workflow](docs/operations/incident-workflow.md). An uncertain dispatch must be reconciled before another attempt.
 
-[Architecture](docs/architecture.md) · [Security model](docs/security/security-overview.md) · [Threat model](docs/security/threat-model.md) · [Release notes](docs/releases/agentgate-v1.0.0.md)
+[Architecture](docs/architecture.md) · [Security model](docs/security/security-overview.md) · [Threat model](docs/security/threat-model.md) · [AgentGate 2.0 deployment checklist](docs/releases/agentgate-v2.0.0.md) · [1.0 release notes](docs/releases/agentgate-v1.0.0.md)
 
 </details>
 
