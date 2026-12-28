@@ -45,6 +45,10 @@ CREATE INDEX IF NOT EXISTS ag_event_order ON ag_events(at,id);
 """
 
 
+MIGRATIONS = (SCHEMA, V2, V3)
+VERSIONS = frozenset(range(1, len(MIGRATIONS) + 1))
+
+
 class Postgres:
     def __init__(self, conn):
         self.conn = conn
@@ -107,11 +111,13 @@ class Database:
                 applied = {
                     r["version"] for r in db.execute("SELECT version FROM ag_schema")
                 }
-                if applied != {1, 2, 3}:
+                if applied != VERSIONS:
                     raise RuntimeError("run_schema_migration")
                 return
             if self.dsn:
                 db.execute("SELECT pg_advisory_xact_lock(12405412)")
+                # Large indexes may need more than the listener's four seconds.
+                db.execute("SET LOCAL statement_timeout = '15min'")
             else:
                 db.execute("BEGIN IMMEDIATE")
             db.execute(
@@ -120,9 +126,9 @@ class Database:
             applied = {
                 r["version"] for r in db.execute("SELECT version FROM ag_schema")
             }
-            if applied - {1, 2, 3}:
+            if applied - VERSIONS:
                 raise RuntimeError("newer_gateway_schema")
-            for version, script in enumerate((SCHEMA, V2, V3), 1):
+            for version, script in enumerate(MIGRATIONS, 1):
                 if version not in applied:
                     for statement in script.split(";"):
                         if statement.strip():
@@ -136,6 +142,7 @@ class Database:
         return {
             "row_factory": dict_row,
             "connect_timeout": 3,
+            "tcp_user_timeout": 8000,
             "target_session_attrs": "read-write",
             "options": "-c statement_timeout=4000 -c lock_timeout=2500 -c idle_in_transaction_session_timeout=10000",
         }

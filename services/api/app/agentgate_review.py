@@ -104,7 +104,10 @@ def review_router(gateway=None):
                 else 409
             )
             raise HTTPException(status, code) from None
-        except (sqlite3.Error, PolicyUnavailable, OSError, ValueError):
+        except (sqlite3.Error, OSError):
+            telemetry.reject("storage_unavailable")
+            raise HTTPException(503, "review_unavailable") from None
+        except (PolicyUnavailable, ValueError):
             raise HTTPException(503, "review_unavailable") from None
 
     Reviewer = Annotated[Human, Depends(reviewer)]

@@ -89,3 +89,11 @@ def test_no_unbounded_admission(name):
     cfg = json.loads(Path("ops/agentgate/self-hosted.example.json").read_text())
     with pytest.raises(ValueError):
         Settings.model_validate(cfg | {name: 0})
+
+
+def test_rejection_counters_have_baselines():
+    from app.agentgate.telemetry import exposition
+
+    initial = exposition(True)
+    for reason in ("admission", "overload", "quota", "storage_unavailable", "timeout"):
+        assert f'agentgate_rejected_total{{outcome="{reason}"}} ' in initial

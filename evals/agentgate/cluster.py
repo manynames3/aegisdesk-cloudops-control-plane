@@ -165,6 +165,7 @@ exec docker-entrypoint.sh postgres -c archive_mode=on -c 'archive_command=cp %p 
 
 def identity(home):
     realm = json.loads((home / "realm.json").read_text())
+    realm["accessTokenLifespan"] = 600
     for client in realm["clients"]:
         for mapping in client["protocolMappers"]:
             if client["serviceAccountsEnabled"]:
@@ -513,7 +514,11 @@ def gateway_workers():
 def snapshot():
     # Separate login and key. No access to request payloads, no write grants.
     assert sql("SELECT has_table_privilege('archive_ag','ag_requests','select')") == "f"
-    secret("archive-key", {"key": secrets.token_hex(16)})
+    create(
+        "Secret",
+        "archive-key",
+        data={"key": base64.b64encode(secrets.token_bytes(32)).decode()},
+    )
     pod(
         "export",
         IMAGE,
@@ -523,15 +528,42 @@ def snapshot():
             "sh",
             "-ec",
             """
-receipt=$(python -m app.agentgate.archive export /tmp/audit --key-file /sign/key)
-python -m app.agentgate.archive verify /tmp/audit --key-file /sign/key --receipt "$receipt"
-test "$(wc -l < /tmp/audit)" -gt 2
+python -m app.agentgate.archive export /tmp/audit --key-file /sign/key
+cat /tmp/audit
 """,
         ],
     )
     k("wait", "--for=jsonpath={.status.phase}=Succeeded", "pod/export", "--timeout=40s")
-    assert "Verified audit snapshot" in k("logs", "export")
-    k("delete", "pod/export", "secret/archive-key", "secret/archive-ag")
+    # Only synthetic records in this test. Keep the receipt outside the exporter,
+    # destroy its login mount and verify the snapshot in a second pod without a DSN.
+    receipt, _, content = k("logs", "export").partition("\n")
+    assert len(receipt) == 64 and len(content.splitlines()) > 2
+    k("delete", "pod/export", "secret/archive-ag")
+    pod(
+        "verify",
+        IMAGE,
+        mounts={"/sign": "archive-key"},
+        command=["sh", "-ec", "sleep 90"],
+    )
+    wait("verify")
+    result = k(
+        "exec",
+        "-i",
+        "verify",
+        "--",
+        "python",
+        "-m",
+        "app.agentgate.archive",
+        "verify",
+        "/dev/stdin",
+        "--key-file",
+        "/sign/key",
+        "--receipt",
+        receipt,
+        data=content + "\n",
+    )
+    assert result == "Verified audit snapshot"
+    k("delete", "pod/verify", "secret/archive-key", "--wait=false")
     print("Audit export verified with independent read-only role and isolated key")
 
 
@@ -594,9 +626,15 @@ def limits(targets):
         assert sql(f"SELECT max(used) FROM ag_budget WHERE bucket='{bucket}'") == str(
             ceiling
         )
-        sql("DELETE FROM ag_budget")
+        if bucket == "http":
+            # Make room only for the peer drill. Do not reset the peer's limit.
+            sql("DELETE FROM ag_budget WHERE bucket='http'")
+    time.sleep(
+        61 - int(sql("SELECT floor(extract(second FROM clock_timestamp()))::int"))
+    )
+    client_run("check")
     print(
-        "Aggregate and direct-peer budgets shared across replicas, reset verified by next request"
+        "Aggregate and direct-peer budgets shared across replicas, recovery verified after natural window rollover"
     )
 
 
@@ -604,8 +642,9 @@ def automatic_failover():
     cluster = os.environ["AGENTGATE_KIND_NAME"]
     old = primary()
     node = k("get", "pod", old, "-o", "jsonpath={.spec.nodeName}")
-    assert node in {cluster + "-worker" + n for n in ("", "2", "3")}
-    assert (
+    if node not in {cluster + "-worker" + n for n in ("", "2", "3")}:
+        raise SystemExit("Refusing to stop a non-test worker")
+    if (
         run(
             "docker",
             "inspect",
@@ -613,8 +652,9 @@ def automatic_failover():
             '{{index .Config.Labels "io.x-k8s.kind.cluster"}}',
             node,
         )
-        == cluster
-    )
+        != cluster
+    ):
+        raise SystemExit("Worker ownership mismatch")
     assert (
         sql(
             "SELECT count(*) FROM pg_stat_replication WHERE sync_state IN ('sync','quorum')"
@@ -629,7 +669,7 @@ def automatic_failover():
         while time.monotonic() - started < 180:
             time.sleep(3)
             new = primary()
-            if new and old != new:
+            if new and old != new and gateway_workers() - {node}:
                 try:
                     client_run("check")
                     if sql("SELECT pg_is_in_recovery()") == "f":
@@ -703,6 +743,15 @@ def exercise(home):
     if HA:
         automatic_failover()
         return
+
+    def successes():
+        return int(
+            sql(
+                "SELECT count(*) FROM ag_events WHERE outcome='allowed' AND tool='k8s_workload_health'"
+            )
+        )
+
+    baseline = successes()
     with ThreadPoolExecutor(max_workers=1) as pool:
         ongoing = pool.submit(client_run, "load")
         time.sleep(12)
@@ -721,7 +770,9 @@ def exercise(home):
             == "2"
         )
         assert not ongoing.done(), "Worker drain outlasted traffic"
-        print(ongoing.result(), flush=True)
+        report = json.loads(ongoing.result())
+        print("MCP load", report, flush=True)
+        assert successes() - baseline == report["successes"]
     k("uncordon", victim)
     # Roll out a benign settings change and roll back the actual Helm revision.
     run(
@@ -744,14 +795,6 @@ def exercise(home):
     client_run("check")
     k("rollout", "status", "deployment/gate", "--timeout=90s")
     assert gateway_workers() == original
-    assert (
-        int(
-            sql(
-                "SELECT count(*) FROM ag_events WHERE outcome='allowed' AND tool='k8s_workload_health'"
-            )
-        )
-        >= 811
-    )
     print(
         "Worker drain, rescheduling, rolling upgrade and Helm rollback passed",
         flush=True,
@@ -963,6 +1006,8 @@ exec gosu postgres postgres -c ssl=on -c ssl_cert_file=/tls/server.crt -c ssl_ke
 
 
 def main():
+    if not __debug__:
+        raise SystemExit("Acceptance tests require assertions enabled")
     context = k("config", "current-context")
     if (
         context != "kind-" + os.environ.get("AGENTGATE_KIND_NAME", "")

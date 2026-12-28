@@ -6,7 +6,7 @@ import time
 from .admission import Busy
 from .core import Call, digest, require_current
 from .database import field, take_budget
-from .simulations import Human, event
+from .simulations import Human, invalidate_request
 
 
 class AccessUnavailable(OSError):
@@ -84,8 +84,4 @@ def set_access(gw, team, subject, suspend):
                 (team, subject, hashed[:16]),
             ).fetchall()
             for row in rows:
-                db.execute(
-                    "UPDATE ag_requests SET status='invalidated',version=version+1 WHERE id=?",
-                    (row["id"],),
-                )
-                event(gw, db, row, admin, "invalidated", "credential_revoked")
+                invalidate_request(gw, db, row, admin, "credential_revoked")

@@ -28,6 +28,19 @@ rejected = meter.create_counter(
 )
 
 
+# Establish a scrape baseline before the first failure so increase() sees it.
+for reason in (
+    "admission",
+    "overload",
+    "quota",
+    "storage_unavailable",
+    "timeout",
+    "unauthorized",
+    "identity_unavailable",
+):
+    rejected.add(0, {"outcome": reason})
+
+
 def reject(outcome):
     rejected.add(1, {"outcome": outcome})
 

@@ -22,7 +22,8 @@ spec:
             seccompProfile: {type: RuntimeDefault}
           containers:
             - name: snapshot
-              image: registry.example.test/agentgate:2.1.0
+              # Replace with the approved immutable digest before deployment.
+              image: registry.example.test/agentgate@sha256:REPLACE_WITH_APPROVED_DIGEST
               securityContext:
                 readOnlyRootFilesystem: true
                 allowPrivilegeEscalation: false

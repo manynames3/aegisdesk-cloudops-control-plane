@@ -181,10 +181,6 @@ def invalidate(gateway, db, team, review_id):
         (team, review_id),
     ).fetchall()
     for row in rows:
-        db.execute(
-            "UPDATE ag_requests SET status='invalidated',version=version+1 WHERE id=?",
-            (row["id"],),
-        )
         importer = Human(
             subject="importer",
             role="admin",
@@ -195,7 +191,15 @@ def invalidate(gateway, db, team, review_id):
                 Binding.model_validate_json(row["payload"]).review.environment,
             ),
         )
-        event(gateway, db, row, importer, "invalidated", "revision_changed")
+        invalidate_request(gateway, db, row, importer, "revision_changed")
+
+
+def invalidate_request(gateway, db, row, actor, reason):
+    db.execute(
+        "UPDATE ag_requests SET status='invalidated',version=version+1 WHERE id=?",
+        (row["id"],),
+    )
+    event(gateway, db, row, actor, "invalidated", reason)
 
 
 def effective_status(row, bound, gw):
