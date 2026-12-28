@@ -1,0 +1,444 @@
+#!/usr/bin/env python3
+"""AgentGate local sandbox. Uses only Python's standard library, Node and Docker."""
+
+import argparse
+import hashlib
+import json
+import os
+import secrets
+import subprocess
+import sys
+import time
+import uuid
+from pathlib import Path
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+
+root = Path(__file__).resolve().parent
+os.chdir(root)
+workspace = hashlib.sha256(str(root).encode()).hexdigest()[:10]
+home = Path.home() / ".local/share" / ("agentgate-" + workspace)
+os.environ["AGENTGATE_HOME"] = str(home)
+origin = "http://127.0.0.1:9187"
+issuer = "http://127.0.0.1:8188/realms/agentgate"
+roles = ["triage", "release", "audit"]
+
+
+class LocalOnly(HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        raise SystemExit("Unexpected redirect from the local sandbox")
+
+
+opener = build_opener(ProxyHandler({}), LocalOnly())
+
+
+def compose(*args):
+    subprocess.run(
+        [
+            "docker",
+            "compose",
+            "-p",
+            "agentgate-" + workspace,
+            "-f",
+            "compose.agentgate.yml",
+            *args,
+        ],
+        check=True,
+    )
+
+
+def secret():
+    return secrets.token_urlsafe(32)
+
+
+def init():
+    if (home / "config.json").exists():
+        return
+    home.mkdir(mode=0o700, parents=True, exist_ok=False)
+    password = secret()
+    (home / "db.env").write_text(
+        "POSTGRES_USER=agentgate\nPOSTGRES_PASSWORD=" + password + "\n"
+    )
+    metrics = secret()
+    (home / "metrics").write_text(metrics)
+    (home / "gateway.env").write_text(
+        "AGENTGATE_DATABASE_URL=postgresql://agentgate:"
+        + password
+        + "@db/agentgate\nFIXTURE_TOKEN="
+        + secret()
+        + "\nAGENTGATE_METRICS_DIGEST="
+        + hashlib.sha256(metrics.encode()).hexdigest()
+        + "\n"
+    )
+    realm = {
+        "realm": "agentgate",
+        "enabled": True,
+        "sslRequired": "none",
+        "accessTokenLifespan": 900,
+        "clients": [],
+        "users": [],
+    }
+    grants = []
+    for role in roles + ["reviewer"]:
+        ui = role == "reviewer"
+        client = "review-ui" if ui else "ag-" + role
+        subject = str(uuid.uuid4())
+        value = secret()
+        (home / role).write_text(value)
+        grants.append(
+            {
+                "subject": subject,
+                "client": client,
+                "team": "payments",
+                "environments": ["dev"],
+                "scope": role,
+                "label": client,
+            }
+        )
+        app = {
+            "clientId": client,
+            "enabled": True,
+            "protocol": "openid-connect",
+            "publicClient": ui,
+            "standardFlowEnabled": ui,
+            "directAccessGrantsEnabled": False,
+            "serviceAccountsEnabled": not ui,
+            "defaultClientScopes": ["basic", "profile", "email"],
+            "protocolMappers": [
+                {
+                    "name": "agentgate-audience",
+                    "protocol": "openid-connect",
+                    "protocolMapper": "oidc-audience-mapper",
+                    "config": {
+                        "included.custom.audience": "agentgate-review"
+                        if ui
+                        else origin + "/mcp",
+                        "access.token.claim": "true",
+                        "id.token.claim": "false",
+                    },
+                }
+            ],
+        }
+        user = {
+            "id": subject,
+            "enabled": True,
+            "username": "reviewer" if ui else "service-account-" + client,
+        }
+        if ui:
+            app.update(
+                redirectUris=[origin + "/gateway"],
+                webOrigins=[origin],
+                attributes={"pkce.code.challenge.method": "S256"},
+            )
+            user.update(
+                firstName="Local",
+                lastName="Reviewer",
+                email="reviewer@example.invalid",
+                emailVerified=True,
+                credentials=[{"type": "password", "value": value, "temporary": False}],
+            )
+        else:
+            app.update(secret=value)
+            user.update(serviceAccountClientId=client)
+        realm["clients"].append(app)
+        realm["users"].append(user)
+    sources = {}
+    for kind, target in [
+        ("kubernetes", "shop"),
+        ("github", "example/shop"),
+        ("aws", ""),
+    ]:
+        sources[kind] = {
+            "kind": kind,
+            "target": target,
+            "team": "payments",
+            "environment": "dev",
+            "endpoint": "http://fixtures:8080",
+        }
+        if target:
+            sources[kind]["token_env"] = "FIXTURE_TOKEN"
+    config = {
+        "version": 2,
+        "calls_per_minute": 120,
+        "team_per_minute": 480,
+        "profile": "sandbox",
+        "organization": "Example",
+        "origin": origin,
+        "database_env": "AGENTGATE_DATABASE_URL",
+        "identity": {
+            "issuer": issuer,
+            "jwks_url": "http://keycloak:8080/realms/agentgate/protocol/openid-connect/certs",
+            "reviewer_client": "review-ui",
+            "reviewer_audience": "agentgate-review",
+            "grants": grants,
+        },
+        "sources": sources,
+    }
+    # Private parent keeps credentials outside the build context.
+    for name, data in [("realm", realm), ("config", config)]:
+        path = home / (name + ".json")
+        path.write_text(json.dumps(data, indent=2))
+
+
+def get(url, body=None, headers=None):
+    with opener.open(
+        Request(url, data=body, headers=headers or {}), timeout=8
+    ) as response:
+        return json.load(response)
+
+
+def wait(url):
+    for _ in range(120):
+        try:
+            if get(url):
+                return
+        except (OSError, ValueError):
+            pass
+        time.sleep(1)
+    raise SystemExit("Timed out waiting for " + url + ". Inspect ./agentgate logs")
+
+
+def token(role):
+    return get(
+        issuer + "/protocol/openid-connect/token",
+        urlencode(
+            {
+                "grant_type": "client_credentials",
+                "client_id": "ag-" + role,
+                "client_secret": (home / role).read_text(),
+            }
+        ).encode(),
+    )["access_token"]
+
+
+def rpc(access, method, **params):
+    result = get(
+        origin + "/mcp",
+        json.dumps(
+            {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
+        ).encode(),
+        {
+            "Authorization": "Bearer " + access,
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+        },
+    )
+    if "CANARY" in json.dumps(result) or "result" not in result:
+        raise SystemExit("Unsafe or invalid response")
+    return result["result"]
+
+
+def call(access, name, **kwargs):
+    result = rpc(access, "tools/call", name=name, arguments=kwargs)
+    if result.get("isError"):
+        raise SystemExit(name + " failed: " + result["content"][0]["text"])
+    return result["structuredContent"]
+
+
+def verify():
+    metadata = get(origin + "/.well-known/oauth-protected-resource/mcp")
+    assert metadata["resource"] == origin + "/mcp" and metadata[
+        "authorization_servers"
+    ] == [issuer]
+    try:
+        get(origin + "/mcp")
+    except HTTPError as error:
+        assert (
+            error.code == 401
+            and "resource_metadata" in error.headers["WWW-Authenticate"]
+        )
+    else:
+        raise SystemExit("Expected authentication challenge")
+    triage, release, audit = map(token, roles)
+    hello = rpc(
+        triage,
+        "initialize",
+        protocolVersion="2025-06-18",
+        capabilities={},
+        clientInfo={"name": "doctor", "version": "2"},
+    )
+    assert hello["serverInfo"]["version"] == "2.0.0"
+    assert {t["name"] for t in rpc(audit, "tools/list")["tools"]} == {
+        "audit_log_search"
+    }
+    assert rpc(triage, "tools/call", name="approval_request_create", arguments={})[
+        "isError"
+    ]
+    try:
+        get(
+            origin + "/agentgate/workspace",
+            headers={"Authorization": "Bearer " + release},
+        )
+    except HTTPError as e:
+        assert e.code == 401
+    else:
+        raise SystemExit("Reviewer role isolation failed")
+    assert call(triage, "k8s_workload_health", source="kubernetes")["restarts"] == 3
+    assert call(triage, "k8s_incident_timeline", source="kubernetes")[
+        "rollout_revisions"
+    ] == [4]
+    assert call(triage, "aws_alarm_summary", source="aws")["alarming"] == 1
+    assert (
+        call(triage, "github_pr_risk_summary", source="github", number=1)[
+            "sensitive_paths"
+        ]
+        == 1
+    )
+    assert (
+        call(triage, "incident_evidence_lookup", incident_id="INC-PAYMENTS")["version"]
+        == 1
+    )
+    review = {"review_id": "review_demo"}
+    assert call(triage, "terraform_policy_check", **review)["decision"] == "blocked"
+    times = []
+    for _ in range(20):
+        start = time.perf_counter()
+        data = call(triage, "terraform_plan_summary", **review)
+        times.append(round((time.perf_counter() - start) * 1000, 1))
+    times.sort()
+    print("20 sequential Terraform summaries (ms) p50", times[9], "p95", times[18])
+    request = dict(
+        **review, expected_revision=data["revision"], idempotency_key=uuid.uuid4().hex
+    )
+    receipt = call(release, "approval_request_create", **request)
+    assert receipt == call(release, "approval_request_create", **request)
+    now = int(time.time()) + 1
+    events = call(
+        audit,
+        "audit_log_search",
+        request_id=receipt["request_id"],
+        from_utc=now - 3600,
+        to_utc=now,
+    )["events"]
+    assert len(events) >= 4
+    print(
+        "Verified all nine tools, isolation and retries. Simulation",
+        receipt["request_id"],
+    )
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "command",
+        choices=[
+            "init",
+            "up",
+            "down",
+            "status",
+            "logs",
+            "doctor",
+            "verify",
+            "token",
+            "connect",
+            "prune",
+            "home",
+            "build",
+        ],
+    )
+    parser.add_argument("role", nargs="?", choices=roles, default="triage")
+    parser.add_argument(
+        "--remove-sandbox-data",
+        action="store_true",
+        help="also delete this checkout's disposable PostgreSQL volume on down",
+    )
+    args = parser.parse_args()
+    action = args.command
+    if action == "home":
+        print(home)
+    elif action in ("init", "up", "build"):
+        if action != "build":
+            init()
+            print("Workspace", home, flush=True)
+        if action == "init":
+            return
+        os.umask(0o022)
+        if not (root / "apps/web/node_modules/.bin/next").exists():
+            subprocess.run(["npm", "ci", "--prefix", "apps/web"], check=True)
+        subprocess.run(["npm", "run", "build:web"], check=True)
+        subprocess.run(
+            [
+                "docker",
+                "build",
+                "-f",
+                "scripts/AgentGate.Dockerfile",
+                "-t",
+                "agentgate-local:2",
+                ".",
+            ],
+            check=True,
+        )
+        if action == "build":
+            return
+        # Copy via the Docker API so no host directory sharing is required.
+        os.umask(0o077)
+        folder = home / "import"
+        folder.mkdir(exist_ok=True)
+        folder.chmod(0o755)
+        realm = folder / "agentgate-realm.json"
+        realm.write_bytes((home / "realm.json").read_bytes())
+        realm.chmod(0o644)
+        config = json.loads((home / "config.json").read_text())
+        if config.get("profile") != "sandbox":
+            raise SystemExit("Only sandbox profiles can use local Compose")
+        (home / "config.env").write_text(
+            "AGENTGATE_CONFIG_JSON='" + json.dumps(config) + "'\n"
+        )
+        compose("create", "--force-recreate", "keycloak")
+        compose("cp", str(folder), "keycloak:/opt/keycloak/data/")
+        compose("up", "-d", "db", "keycloak", "fixtures")
+        wait(issuer + "/.well-known/openid-configuration")
+        compose("up", "-d", "gateway")
+        wait(origin + "/readyz")
+        compose("exec", "-T", "gateway", "python", "-m", "app.agentgate.ops", "seed")
+        print(
+            "Review at",
+            origin + "/gateway",
+            "as reviewer. Password file",
+            home / "reviewer",
+        )
+        print("Run ./agentgate verify to exercise every tool.")
+    elif action == "down":
+        compose("down", *(["--volumes"] if args.remove_sandbox_data else []))
+    elif action == "logs":
+        compose("logs", "--tail", "60", "gateway", "keycloak")
+    elif action == "status":
+        compose("ps")
+    elif action in ("doctor", "prune"):
+        compose("exec", "-T", "gateway", "python", "-m", "app.agentgate.ops", action)
+    elif action == "verify":
+        verify()
+        compose(
+            "exec",
+            "-T",
+            "gateway",
+            "python",
+            "-c",
+            Path("evals/agentgate/postgres.py").read_text(),
+        )
+    elif action == "token":
+        if sys.stdout.isatty():
+            raise SystemExit("Use ./agentgate connect for shell instructions")
+        print(token(args.role))
+    elif action == "connect":
+        print('export AGENTGATE_TOKEN="$(./agentgate token ' + args.role + ')"')
+        print(
+            "codex mcp add agentgate --url "
+            + origin
+            + "/mcp --bearer-token-env-var AGENTGATE_TOKEN"
+        )
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise SystemExit("Disable Python optimization to run verification checks")
+    os.umask(0o077)
+    try:
+        main()
+    except HTTPError as e:
+        raise SystemExit(f"HTTP {e.code} from {e.url}") from None
+    except (URLError, subprocess.CalledProcessError):
+        raise SystemExit(
+            "Sandbox unavailable. Check Docker and ./agentgate logs."
+        ) from None

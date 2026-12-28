@@ -11,6 +11,7 @@ type Review = {
   expires: number;
   status: string;
   requester: string;
+  requester_label?: string;
   team: string;
   review: {
     review_id: string;
@@ -103,6 +104,7 @@ type Props = { api: string; token: string | null; onLogin: (token: string) => Pr
 
 export function AgentGate({api, token, onLogin}: Props) {
   const [queue, setQueue] = useState<Review[]>([]);
+  const [cursor,setCursor] = useState<string | null>(null);
   const [selected, select] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -115,6 +117,7 @@ export function AgentGate({api, token, onLogin}: Props) {
       body: body ? JSON.stringify(body) : undefined
     });
     if (!response.ok) throw new Error(String(response.status));
+    if (path.startsWith("requests") && !body) setCursor(response.headers.get("X-Next-Cursor"));
     return response.json();
   }, [api, token]);
 
@@ -127,18 +130,28 @@ export function AgentGate({api, token, onLogin}: Props) {
   }, [request]);
   useEffect(() => { if (token) void refresh(); }, [token, refresh]);
 
+  async function more() {
+    setBusy(true);
+    setError("");
+    try {
+      const rows: Review[] = await request("requests?after="+encodeURIComponent(cursor!));
+      setQueue(old => [...old,...rows.filter(row=>!old.some(r=>r.request_id===row.request_id))]);
+    } catch {setError("Could not load more requests. Refresh the queue to retry.");}
+    finally {setBusy(false);}
+  }
   const item = queue.find(row => row.request_id === selected) ?? queue[0];
-  async function decide(action: "approve" | "reject" | "simulate") {
+  async function decide(action: "approve" | "reject" | "simulate" | "withdraw") {
     setBusy(true);
     setError("");
     try {
       const simulate = action === "simulate";
       const updated: Review = await request("requests/" + item.request_id + (simulate ? "/simulate" : "/decision"),
         simulate ? {version:item.version} : {version:item.version, action});
+      select(updated.request_id);
       setQueue(rows => rows.map(r => r.request_id === updated.request_id ? updated : r));
     } catch (e) {
       await refresh();
-      setError(e instanceof Error && e.message === "409" ? "The request changed. Review the current evidence before deciding." :
+      setError(e instanceof Error && e.message === "403" ? "An independent authorized reviewer must complete this action." : e instanceof Error && e.message === "409" ? "The request changed. Review the current evidence before deciding." :
         "Could not complete this action. Check your reviewer permissions and refresh.");
     } finally { setBusy(false); }
   }
@@ -189,12 +202,13 @@ export function AgentGate({api, token, onLogin}: Props) {
       <div className={styles.split}>
         <aside><h3>Recent requests</h3>{queue.map(r => <button key={r.request_id} aria-pressed={r===item} onClick={()=>select(r.request_id)} disabled={busy}>
           <b>{r.review.review_id}</b><small>{r.team} / {r.review.environment} · Revision {r.review.revision}</small>
-          <span>{r.status}</span><small>{r.request_id.slice(0,10)}</small></button>)}</aside>
+          <span>{r.status}</span><small>{r.request_id.slice(0,10)}</small></button>)}
+          {cursor && <button disabled={busy} onClick={more}>Load more requests</button>}</aside>
         <article>
           <header><h3>{item.review.review_id}</h3><span className={"incidentBadge severity-"+item.review.risk}>{item.review.risk} risk</span></header>
           <p>Simulation only. Approval permits one report. No infrastructure will change.</p>
           <dl className={styles.counts}>{Object.entries(item.review.counts).map(([label,n])=><div key={label}><dt>{label}</dt><dd>{n}</dd></div>)}</dl>
-          <p className={styles.meta}>Requested by {item.requester} · {item.team} / {item.review.environment}<br/>
+          <p className={styles.meta}>Requested by {item.requester_label ?? item.requester} · {item.team} / {item.review.environment}<br/>
             Evidence captured {date(item.review.completed_at)} · Revision {item.review.revision}<br/>
             Binding <code>{item.binding}</code> · Expires {date(item.expires)}</p>
           <div role="status" className={styles.state}><b>{item.status}</b> · Terraform policy {item.review.decision.replaceAll("_"," ")}
@@ -206,6 +220,7 @@ export function AgentGate({api, token, onLogin}: Props) {
               <button disabled={busy} onClick={()=>decide("reject")}><X size={16}/> Reject</button>
             </>}
             {item.status==="approved" && <button className={styles.primary} disabled={busy} onClick={()=>decide("simulate")}>Generate report</button>}
+            {item.status==="approved" && <button disabled={busy} onClick={()=>decide("withdraw")}>Withdraw approval</button>}
             <button disabled={busy} onClick={()=>showTrace(item.request_id)}>View request trace</button>
           </nav>
           <h3>Policy evidence · {item.review.findings.length}</h3>

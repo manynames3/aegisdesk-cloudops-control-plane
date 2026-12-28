@@ -1,0 +1,13 @@
+.shell{min-height:100vh;background:#f3f6f8;color:#122837;--accent:#067967;--line:#d9e1e6;--text:#122837}
+.bar,.bar strong,.shell .bar button,.login button{display:flex;align-items:center;gap:10px}
+.bar{background:#112b39;color:white;padding:16px max(5%,calc((100% - 1160px)/2));flex-wrap:wrap;font-size:14px}
+.bar strong{margin-right:auto;font-size:19px}
+.bar svg{color:#77e1c6}
+.bar button,.login button{border:0;background:#214656;color:white;border-radius:6px;padding:10px 14px;font-weight:600;cursor:pointer}
+.content{width:min(1160px,94%);margin:auto;padding:24px 0}
+.info,.login{background:white;border-radius:10px;border:1px solid var(--line);padding:16px 22px;margin-bottom:16px;font-size:14px;overflow-wrap:anywhere}
+.info summary{cursor:pointer;font-weight:600}
+.info p,.login p{color:#506170;line-height:1.6;margin:14px 0}
+.login{max-width:460px;margin:10vh auto;padding:clamp(24px,5vw,48px);box-shadow:0 16px 44px #2138440d;color:var(--accent)}
+.login h1{font-size:32px;letter-spacing:-1px;color:var(--text);margin-top:16px}
+.login button{background:var(--accent);margin-top:26px;padding:14px 20px}

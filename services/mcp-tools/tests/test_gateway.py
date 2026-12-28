@@ -92,7 +92,7 @@ async def client(url, token, check):
         streamable_http_client(url, http_client=http) as (read, write, _),
         ClientSession(read, write) as session,
     ):
-        assert (await session.initialize()).serverInfo.version == "1.0.0"
+        assert (await session.initialize()).serverInfo.version == "2.0.0"
         await check(session)
 
 
@@ -827,7 +827,7 @@ def test_interrupted_upload_and_metrics(live, monkeypatch):
             return sum(
                 int(line.split()[-1])
                 for line in http.get(metrics).text.splitlines()
-                if line.startswith("agentgate_rejected_total ")
+                if line.startswith("agentgate_rejected_total{")
             )
 
         baseline = rejected()

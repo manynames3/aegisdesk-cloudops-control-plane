@@ -5,17 +5,19 @@ import json
 import os
 import sqlite3
 import time
-from contextlib import contextmanager
+from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Literal
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
 from ..models import Role
 from ..policy_engine import PolicyEngine
-from ..store import DemoStore
 from . import telemetry
+from .config import load
+from .database import Database
+from .identity import Verifier
 
 Environment = Literal["dev", "staging", "prod"]
 Identifier = Annotated[str, Field(pattern=r"^[a-zA-Z0-9_-]{1,80}$")]
@@ -43,66 +45,90 @@ def digest(value: str) -> str:
     return hashlib.sha256(value.encode()).hexdigest()
 
 
+_registry = TypeAdapter(
+    dict[Annotated[str, Field(pattern="^[0-9a-f]{64}$")], Principal]
+)
+
+
+def registry():
+    try:
+        return _registry.validate_json(
+            Path(os.environ["AGENTGATE_REGISTRY"]).read_bytes(), strict=True
+        )
+    except (KeyError, OSError, ValidationError):
+        raise OSError("registry_unavailable") from None
+
+
 def authenticate(token: str) -> Principal:
-    grants = json.loads(Path(os.environ["AGENTGATE_REGISTRY"]).read_text())
-    entry = grants.get(digest(token)) if len(token) >= 32 else None
-    if not entry:
-        raise Blocked("unauthorized")
-    principal = Principal.model_validate(entry)
-    if principal.expires <= time.time():
+    grants = registry()
+    principal = grants.get(digest(token)) if 32 <= len(token) <= 512 else None
+    if not principal or principal.expires <= time.time():
         raise Blocked("unauthorized")
     return principal
 
 
-class Gateway:
+@lru_cache(maxsize=256)
+def _file_hash(path, signature):
+    return digest(path.read_text())
+
+
+class Gateway(Database):
     def __init__(self):
+        self.config = load()
+        self.verifier = Verifier(self.config) if self.config.identity else None
         self.policy = PolicyEngine()
         if (
             self.policy.mode != "opa_subprocess"
             or self.policy.settings.store_backend != "sqlite"
         ):
-            raise RuntimeError("AgentGate requires local OPA and SQLite")
-        self.store = DemoStore()
+            raise RuntimeError("AgentGate requires local OPA and an isolated store")
         self.revision = self.policy_digest()
-        with self.connection() as db:
-            db.executescript("""
-            CREATE TABLE IF NOT EXISTS ag_requests (
-              id TEXT PRIMARY KEY, team TEXT NOT NULL, review_id TEXT NOT NULL,
-              retry_key TEXT UNIQUE NOT NULL, status TEXT NOT NULL, version INTEGER NOT NULL,
-              binding TEXT NOT NULL, payload TEXT NOT NULL, expires INTEGER NOT NULL,
-              reviewer TEXT, report TEXT);
-            CREATE INDEX IF NOT EXISTS ag_queue ON ag_requests(team,status,expires);
-            CREATE TABLE IF NOT EXISTS ag_reviews (
-              team TEXT, review_id TEXT, revision INTEGER, payload TEXT NOT NULL,
-              PRIMARY KEY(team,review_id,revision));
-            CREATE TABLE IF NOT EXISTS ag_events (
-              id TEXT PRIMARY KEY, request_id TEXT NOT NULL, team TEXT NOT NULL,
-              environment TEXT, at REAL NOT NULL, subject TEXT NOT NULL, client TEXT NOT NULL,
-              tool TEXT NOT NULL, outcome TEXT NOT NULL, reason TEXT NOT NULL, elapsed_ms INTEGER NOT NULL,
-              trace_id TEXT NOT NULL, policy TEXT NOT NULL, resource TEXT);
-            CREATE TABLE IF NOT EXISTS ag_cursors (
-              token TEXT PRIMARY KEY,binding TEXT NOT NULL,at REAL,id TEXT,expires REAL);
-            CREATE TABLE IF NOT EXISTS ag_budget (
-              bucket TEXT, window INTEGER, used INTEGER, PRIMARY KEY(bucket,window));
-            CREATE INDEX IF NOT EXISTS ag_team_time ON ag_events(team,at,id);
-            CREATE INDEX IF NOT EXISTS ag_request ON ag_events(team,request_id);
-            """)
-
-    @contextmanager
-    def connection(self):
-        db = sqlite3.connect(self.store.db_path, timeout=0.5)
-        db.row_factory = sqlite3.Row
-        try:
-            with db:
-                yield db
-        finally:
-            db.close()
+        super().__init__(self.config.dsn())
 
     def policy_digest(self):
         root = Path(self.policy.settings.opa_policy_path)
-        return digest(
-            "".join(digest(p.read_text()) for p in sorted(root.rglob("*.rego")))
+        hashes = []
+        for p in sorted(root.rglob("*.rego")):
+            st = p.stat()
+            hashes.append(
+                _file_hash(p, (st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns))
+            )
+        return digest("".join(hashes))
+
+    def active(self, p):
+        if self.verifier:
+            return any(
+                g.subject == p.subject
+                and g.client == p.client
+                and g.team == p.team
+                and g.scope == p.scope
+                and set(g.environments) == set(p.environments)
+                for g in self.config.identity.grants
+            )
+        return any(
+            g.expires > time.time()
+            and g.model_dump(exclude={"expires"}) == p.model_dump(exclude={"expires"})
+            for g in registry().values()
         )
+
+    def label(self, p):
+        if self.verifier:
+            return next(
+                (
+                    g.label
+                    for g in self.config.identity.grants
+                    if g.client == p.client and g.subject == p.subject
+                ),
+                None,
+            )
+        return None
+
+    def prune(self):
+        cutoff = time.time() - self.config.retention_days * 86400
+        with self.connection() as db:
+            db.execute("DELETE FROM ag_cursors WHERE expires<=?", (time.time(),))
+            db.execute("DELETE FROM ag_retries WHERE at<?", (cutoff,))
+            return db.execute("DELETE FROM ag_events WHERE at<?", (cutoff,)).rowcount
 
     def charge(self, principal, operation):
         # Both counters commit together. A rejected client cannot burn its team's budget.
@@ -110,17 +136,20 @@ class Gateway:
         subject = digest(
             json.dumps([principal.team, principal.subject, principal.client])
         )
-        budgets = [(subject, 30), ("team:" + principal.team, 120)]
+        budgets = [
+            (subject, self.config.calls_per_minute),
+            ("team:" + principal.team, self.config.team_per_minute),
+        ]
         if operation == "approval_request_create":
             budgets.append(
                 ("simulation:" + principal.team + ":" + principal.subject, 5)
             )
         with self.connection() as db:
-            db.execute("DELETE FROM ag_budget WHERE window < ?", (window - 1,))
+            db.execute('DELETE FROM ag_budget WHERE "window" < ?', (window - 1,))
             for key, limit in budgets:
                 change = db.execute(
                     """INSERT INTO ag_budget VALUES(?,?,1)
-                    ON CONFLICT(bucket,window) DO UPDATE SET used=used+1 WHERE used < ?""",
+                    ON CONFLICT(bucket,"window") DO UPDATE SET used=ag_budget.used+1 WHERE ag_budget.used < ?""",
                     (key, window, limit),
                 )
                 if not change.rowcount:
@@ -147,6 +176,15 @@ class Gateway:
         return self.policy._policy_decision(result, "agentgate")
 
     def ready(self):
+        try:
+            if self.verifier:
+                self.verifier.keys_now()
+            elif not any(g.expires > time.time() for g in registry().values()):
+                return False
+            if not super().ready():
+                return False
+        except (OSError, sqlite3.Error):
+            return False
         probe = Principal(
             subject="probe",
             client="probe",
@@ -160,7 +198,6 @@ class Gateway:
             self.authorize(probe, "incident_evidence_lookup", "dev").decision == "allow"
             and self.authorize(probe, "incident_evidence_lookup", "prod").decision
             == "deny"
-            and self.store.ready()
         )
 
 

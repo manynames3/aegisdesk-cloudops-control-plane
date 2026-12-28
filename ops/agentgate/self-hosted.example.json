@@ -1,0 +1,29 @@
+{
+  "version": 2,
+  "profile": "self-hosted",
+  "organization": "example",
+  "origin": "https://gateway.example.test",
+  "database_env": "AGENTGATE_DATABASE_URL",
+  "identity": {
+    "issuer": "https://login.example.test/realms/platform",
+    "jwks_url": "https://login.example.test/realms/platform/protocol/openid-connect/certs",
+    "reviewer_audience": "agentgate-review",
+    "reviewer_client": "review-ui",
+    "grants": [
+      {"subject":"replace-service-id","client":"diagnostics","team":"shop","environments":["dev"],"scope":"triage"},
+      {"subject":"replace-requester-id","client":"pipeline","team":"shop","environments":["dev"],"scope":"release","label":"release-pipeline"},
+      {"subject":"replace-reviewer-id","client":"review-ui","team":"shop","environments":["dev"],"scope":"reviewer"},
+      {"subject":"replace-auditor-id","client":"audit-client","team":"shop","environments":["dev"],"scope":"audit"}
+    ]
+  },
+  "sources": {
+    "shop-cluster": {"kind":"kubernetes","environment":"dev","team":"shop","target":"shop","endpoint":"https://kubernetes.example.test","token_env":"SHOP_K8S_TOKEN"},
+    "shop-repo": {"kind":"github","environment":"dev","team":"shop","target":"example/shop","endpoint":"https://api.github.com","token_env":"SHOP_GITHUB_TOKEN"}
+  },
+  "calls_per_minute": 30,
+  "team_per_minute": 120,
+  "simulation_ttl": 900,
+  "pending_per_subject": 10,
+  "pending_per_review": 20,
+  "retention_days": 90
+}

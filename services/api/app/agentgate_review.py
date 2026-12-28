@@ -6,11 +6,12 @@ import sqlite3
 import time
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import PositiveInt, TypeAdapter
 
 from .agentgate.audit import Search, health, search
 from .agentgate.core import Blocked, Call, Contract, Environment, Gateway, Identifier
+from .agentgate.database import field, placeholders
 from .agentgate.simulations import Human, find, transition, view
 from .auth import require_manager_or_admin
 from .models import Actor
@@ -22,27 +23,42 @@ class Version(Contract):
 
 
 class Decision(Version):
-    action: Literal["approve", "reject"]
+    action: Literal["approve", "reject", "withdraw"]
 
 
-def review_router():
-    gw = Gateway()
+def review_router(gateway=None):
+    gw = gateway or Gateway()
     grants = TypeAdapter(
         dict[Identifier, dict[Identifier, list[Environment]]]
     ).validate_json(os.getenv("AGENTGATE_REVIEW_GRANTS", "{}"))
     router = APIRouter(prefix="/agentgate", tags=["AgentGate simulations"])
 
-    def reviewer(actor: Annotated[Actor, Depends(require_manager_or_admin)]):
+    def oauth_human(request: Request):
+        values = request.headers.getlist("authorization")
+        if len(values) != 1 or not values[0].startswith("Bearer "):
+            raise HTTPException(401, "missing_bearer_token")
+        try:
+            return gw.verifier.verify(values[0][7:], reviewer=True)
+        except Blocked:
+            raise HTTPException(401, "invalid_token") from None
+        except OSError:
+            raise HTTPException(503, "identity_unavailable") from None
+
+    def local_human(actor: Annotated[Actor, Depends(require_manager_or_admin)]):
         envs = grants.get(actor.team, {}).get(actor.user_id)
         if not envs:
             raise HTTPException(403, "review_forbidden")
-        human = Human(
+        return Human(
             environments=tuple(dict.fromkeys(envs)),
             subject=actor.user_id,
             role=actor.role,
             team=actor.team,
             expires=int(time.time()) + 10,
         )
+
+    def reviewer(
+        human: Annotated[Human, Depends(oauth_human if gw.verifier else local_human)],
+    ):
         try:
             allowed = tuple(
                 env
@@ -68,15 +84,49 @@ def review_router():
     Reviewer = Annotated[Human, Depends(reviewer)]
 
     @router.get("/requests")
-    def queue(human: Reviewer):
+    def queue(human: Reviewer, response: Response, after: Identifier | None = None):
         with gw.connection() as db:
+            # Anchor on a scoped row, never accept an arbitrary offset or foreign ID.
+            sql = f"""WITH visible AS (
+                SELECT *, CASE WHEN status IN ('pending','approved') AND expires>? THEN 0 ELSE 1 END AS priority
+                FROM ag_requests WHERE team=? AND
+                {field(db, "review", "environment")} IN ({placeholders(human.environments)})
+            ) SELECT * FROM visible """
+            params = [time.time(), human.team, *human.environments]
+            if after:
+                sql += "WHERE (priority,expires,id) > (SELECT priority,expires,id FROM visible WHERE id=?) "
+                params.append(after)
             rows = db.execute(
-                """SELECT * FROM ag_requests WHERE team=?
-                AND json_extract(payload,'$.review.environment') IN (SELECT value FROM json_each(?))
-                ORDER BY expires DESC,rowid DESC LIMIT 50""",
-                (human.team, json.dumps(human.environments)),
-            )
-            return [view(row, gw) for row in rows]
+                sql + "ORDER BY priority,expires,id LIMIT 51", params
+            ).fetchall()
+            if len(rows) > 50:
+                response.headers["X-Next-Cursor"] = rows[49]["id"]
+            return [view(row, gw) for row in rows[:50]]
+
+    @router.get("/workspace")
+    def workspace(human: Reviewer):
+        return {
+            "organization": gw.config.organization,
+            "profile": gw.config.profile,
+            "team": human.team,
+            "environments": human.environments,
+            "database": "PostgreSQL" if gw.dsn else "SQLite",
+            "identity": "OpenID Connect" if gw.verifier else "Local credentials",
+            "retention_days": gw.config.retention_days,
+            "policy": gw.revision[:16],
+            "sources": [
+                {
+                    "name": name,
+                    "kind": source.kind,
+                    "environment": source.environment,
+                    "configured": not source.token_env
+                    or bool(os.getenv(source.token_env)),
+                }
+                for name, source in gw.config.sources.items()
+                if source.team == human.team
+                and source.environment in human.environments
+            ],
+        }
 
     @router.get("/requests/{request_id}")
     def detail(request_id: Identifier, human: Reviewer):

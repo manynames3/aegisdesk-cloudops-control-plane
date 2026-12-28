@@ -1,7 +1,7 @@
 ![AegisDesk with AgentGate MCP. Give agents evidence. Keep control of changes.](docs/assets/aegisdesk.svg)
 
 <p align="center">
-  <a href="#try-agentgate"><strong>Run locally</strong></a> &nbsp;·&nbsp;
+  <a href="#agentgate-20"><strong>Run locally</strong></a> &nbsp;·&nbsp;
   <a href="docs/evidence/agentgate.mp4"><strong>Watch 65s demo</strong></a> &nbsp;·&nbsp;
   <a href="https://d27myiy7bbj1rz.cloudfront.net">AWS preview</a>
 </p>
@@ -23,7 +23,26 @@ A database replacement, public ingress and broad IAM permissions show up in a Te
 
 **The plan stays blocked.** Approval authorizes one impact report. AgentGate has no infrastructure write tools.
 
+## AgentGate 2.0
+
+**Try the whole review loop on your laptop.** One command starts the gateway, PostgreSQL, Keycloak and fictional Kubernetes, GitHub and CloudWatch endpoints. The verification command exercises all nine tools and leaves a request for you to review.
+
+Use Python 3.12, Node 22, npm and Docker Compose on macOS or Linux. On a fresh clone, switch to `feature/agentgate-v2` while the changes are under review.
+
+```sh
+./agentgate up
+./agentgate verify
+```
+
+Open [the console](http://127.0.0.1:9187/gateway) as **reviewer** with the password file printed at startup. Approve a simulation, generate one report and inspect its audit trail. Run `./agentgate connect triage` for Codex setup and `./agentgate down` to stop the sandbox.
+
+[Connect a client and try all nine tools](docs/integrations/agentgate-v2.md#connect-an-agent) · [Self-host with Helm or Terraform](docs/integrations/agentgate-v2.md#install-in-an-existing-environment) · [Understand the limits](docs/integrations/agentgate-v2.md#verification-boundary)
+
 ## Try AgentGate
+
+### Lightweight SQLite walkthrough
+
+This five-tool demo shares port 9187 with the team sandbox. Run one at a time.
 
 Use macOS or Linux with **Python 3.12, Node.js 22, npm, Bash and curl**. First launch downloads dependencies and checks the OPA binary. The demo uses fictional data. No cloud account, AI subscription or Terraform installation is required.
 
@@ -51,7 +70,7 @@ The branch switch is only needed while AgentGate is awaiting merge.
 2. Select **review_demo**. Look for **2 creates**, **1 replacement**, **critical risk** and **11 findings**. The first request is waiting for you.
 3. Choose **Approve simulation → Generate report → View request trace**. Compare the request, approval and report events. No infrastructure changes.
 
-## Connect your coding agent
+## Connect your coding agent to the SQLite demo
 
 AgentGate runs on the same computer as your client. Use **Streamable HTTP** at `http://127.0.0.1:9187/mcp`. The browser at port `3187` is for human review.
 
@@ -72,9 +91,9 @@ The triage role can read three tools. Only the release role can request a simula
 | | AgentGate MCP | AegisDesk workspace |
 | --- | --- | --- |
 | **Best for** | Testing what a coding agent can see and request | Walking through an incident with operators and approvers |
-| **Where** | [Local demo](#try-agentgate) · SQLite and OPA | [AWS evaluation](https://d27myiy7bbj1rz.cloudfront.net) or [Docker Compose](#local-run) |
+| **Where** | [Team sandbox](#agentgate-20) or [SQLite demo](#try-agentgate) | [AWS evaluation](https://d27myiy7bbj1rz.cloudfront.net) or [Docker Compose](#local-run) |
 | **Try** | Review a blocked Terraform change and generate one simulated report | Inspect a team queue, switch reviewer roles and replay a policy decision |
-| **Scope** | Local v1.0 candidate · fictional evidence · simulation only | Evaluation personas · hosted live Jira and CloudWatch workflows remain unverified |
+| **Scope** | v2 sandbox or SQLite demo · simulation only | Evaluation personas · hosted live Jira and CloudWatch workflows remain unverified |
 
 The AWS evaluation does **not** host AgentGate. For a self-hosted pilot, start with the [deployment guide](docs/deployment/self-hosted.md), [data boundaries](docs/security/customer-data-boundary.md) and [pilot checklist](docs/product/pilot-package.md).
 
@@ -82,6 +101,8 @@ The AWS evaluation does **not** host AgentGate. For a self-hosted pilot, start w
 
 [![CI](https://github.com/manynames3/aegisdesk-cloudops-control-plane/actions/workflows/ci.yml/badge.svg)](https://github.com/manynames3/aegisdesk-cloudops-control-plane/actions/workflows/ci.yml)
 [![MIT License](https://img.shields.io/badge/license-MIT-126b68)](LICENSE)
+
+The [v2 workflow](.github/workflows/ci.yml) adds shared OAuth and PostgreSQL, concurrent report generation, browser sign-in, a backup restore, a database outage and deployment template tests.
 
 The [v1.0 candidate CI run](https://github.com/manynames3/aegisdesk-cloudops-control-plane/actions/runs/52128305015) passed all ten jobs. It exercised **32 gateway cases** with four fictional Terraform plans processed by [TerraGate](https://github.com/manynames3/terragate), plus **81 API tests**, **15 Rego tests**, **15 browser tests** and **4 Terraform tests**.
 

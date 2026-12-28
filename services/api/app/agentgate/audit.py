@@ -8,6 +8,7 @@ from typing import Annotated
 from pydantic import Field, model_validator
 
 from .core import Blocked, Contract, Environment, Identifier, digest
+from .database import placeholders
 
 UnixTime = Annotated[int, Field(ge=0, le=253402300799)]
 
@@ -66,6 +67,12 @@ def search(call, args):
     filters, values = scoped_window(p, args.from_utc, args.to_utc)
     for key in ("tool", "outcome", "request_id"):
         if getattr(args, key):
+            if key == "request_id":
+                filters.append(
+                    "(request_id=? OR request_id IN (SELECT attempt FROM ag_retries WHERE team=? AND original=?))"
+                )
+                values.extend([args.request_id, p.team, args.request_id])
+                continue
             filters.append(key + "=?")
             values.append(getattr(args, key))
     with call.gateway.connection() as db:
@@ -78,7 +85,7 @@ def search(call, args):
             if not after:
                 raise Blocked("invalid_cursor")
             filters.append("(at,id)<(?,?)")
-            values.extend(after)
+            values.extend([after["at"], after["id"]])
         rows = db.execute(
             "SELECT * FROM ag_events WHERE "
             + " AND ".join(filters)
@@ -105,19 +112,19 @@ def scoped_window(p, start, end):
         "team=?",
         "at>=?",
         "at<?",
-        """(environment IN (SELECT value FROM json_each(?)) OR
+        f"""(environment IN ({placeholders(p.environments)}) OR
            (environment IS NULL AND (outcome != 'started' OR EXISTS (
                SELECT 1 FROM ag_events related WHERE related.team=ag_events.team
                AND related.request_id=ag_events.request_id AND related.outcome != 'started'
-               AND (related.environment IS NULL OR related.environment IN (SELECT value FROM json_each(?)))
+               AND (related.environment IS NULL OR related.environment IN ({placeholders(p.environments)}))
            ))))""",
     ]
     values = [
         p.team,
         start,
         end,
-        json.dumps(p.environments),
-        json.dumps(p.environments),
+        *p.environments,
+        *p.environments,
     ]
     return filters, values
 
@@ -131,7 +138,7 @@ def health(gateway, principal):
     )
     with gateway.connection() as db:
         rows = db.execute(
-            """SELECT CAST((?-at)/60 AS INT) AS age, outcome, reason,
+            """SELECT CAST(floor((?-at)/60) AS INT) AS age, outcome, reason,
                                COUNT(*) AS count, MAX(elapsed_ms) AS maximum
                            FROM ag_events WHERE """
             + " AND ".join(filters)

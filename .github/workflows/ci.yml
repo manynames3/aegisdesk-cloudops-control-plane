@@ -224,6 +224,30 @@ jobs:
           promtool test rules alerts.test.yml
           promtool check metrics < tmp/metrics.txt
 
+  agentgate-shared:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+      - name: Verify OAuth, all tools, concurrent approvals, browser and PostgreSQL restore
+        run: bash scripts/test-agentgate-v2.sh
+      - name: Validate the internal-only chart
+        run: |
+          options="origin=https://gateway.example.test,image=agentgate:2,existingSecret=agentgate-settings"
+          helm lint infra/helm/agentgate --set "$options"
+          helm template agentgate infra/helm/agentgate --set "$options" >/dev/null
+          if helm template agentgate infra/helm/agentgate --set "$options" --set origin=http://invalid; then exit 1; fi
+
   infra:
     runs-on: ubuntu-latest
     steps:
@@ -242,6 +266,12 @@ jobs:
         run: terraform -chdir=infra/terraform validate
       - name: Test deployment boundaries with mocked providers
         run: terraform -chdir=infra/terraform test
+      - name: Validate AgentGate with a mocked Helm provider
+        run: |
+          terraform -chdir=infra/agentgate fmt -check
+          terraform -chdir=infra/agentgate init -backend=false
+          terraform -chdir=infra/agentgate validate
+          terraform -chdir=infra/agentgate test
 
   web:
     runs-on: ubuntu-latest
