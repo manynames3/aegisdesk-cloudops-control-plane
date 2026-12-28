@@ -6,12 +6,12 @@ import json
 import os
 import re
 import sqlite3
-import time
 from contextlib import asynccontextmanager
 
 import anyio
 import uvicorn
 from app.agentgate import telemetry
+from app.agentgate.admission import Admission, Busy
 from app.agentgate.core import Blocked, Gateway, authenticate, digest
 from app.agentgate.dispatch import TOOLS, dispatch, visible
 from mcp import types
@@ -80,11 +80,12 @@ def create_app():
 
     class Endpoint:
         def __init__(self):
+            self.admission = Admission()
             self.window = None
             self.counts = {}
 
         def over(self, bucket, limit):
-            window = int(time.monotonic() // 60)
+            window = int(self.admission.clock() // 60)
             if window != self.window:
                 self.window = window
                 self.counts.clear()
@@ -144,9 +145,12 @@ def create_app():
             try:
                 if len(headers) != 1 or not headers[0].startswith("Bearer "):
                     raise Blocked()
-                scope["principal"] = await anyio.to_thread.run_sync(
-                    gateway.verifier.verify if shared else authenticate, headers[0][7:]
+                scope["principal"] = await self.admission.verify(
+                    headers[0][7:], gateway.verifier.verify if shared else authenticate
                 )
+            except Busy:
+                telemetry.reject("admission")
+                return await JSONResponse({"error": "busy"}, 429)(scope, receive, send)
             except OSError:
                 telemetry.reject("identity_unavailable")
                 return await JSONResponse({"error": "identity_unavailable"}, 503)(

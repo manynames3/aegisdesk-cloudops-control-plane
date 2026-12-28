@@ -18,6 +18,8 @@ teardown_test_stack() {
   fi
 }
 trap teardown_test_stack EXIT
+./agentgate init
+python3 evals/agentgate/reviewer_mfa.py
 ./agentgate up
 ./agentgate doctor
 ./agentgate verify

@@ -38,6 +38,11 @@ def service(name, port, app):
     create("Service", name, spec={"selector": {"app": app}, "ports": [{"port": port}]})
 
 
+def control_plane():
+    # Keep the fixture services and traffic generator off the workers under test.
+    return k("config", "current-context").removeprefix("kind-") + "-control-plane"
+
+
 def pod(name, image, env=None, mounts=None, **options):
     volumes = []
     paths = []
@@ -59,6 +64,7 @@ def pod(name, image, env=None, mounts=None, **options):
         metadata={"name": name, "labels": {"app": name}},
         spec={
             "containers": [container],
+            "nodeName": control_plane(),
             "volumes": volumes,
             "restartPolicy": "Never",
             "automountServiceAccountToken": False,
@@ -217,6 +223,11 @@ def access():
         json.dumps(
             [
                 {
+                    "op": "add",
+                    "path": "/spec/template/spec/nodeName",
+                    "value": control_plane(),
+                },
+                {
                     "op": "replace",
                     "path": "/spec/strategy",
                     "value": {"type": "Recreate"},
@@ -333,6 +344,21 @@ def client_run(mode, *args):
     )
 
 
+def gateway_workers():
+    replicas = json.loads(
+        k("get", "pods", "-l", "app.kubernetes.io/instance=gate", "-o", "json")
+    )["items"]
+    return {
+        item["spec"]["nodeName"]
+        for item in replicas
+        if not item["metadata"].get("deletionTimestamp")
+        and any(
+            c["type"] == "Ready" and c["status"] == "True"
+            for c in item["status"].get("conditions", [])
+        )
+    }
+
+
 def exercise(home):
     from concurrent.futures import ThreadPoolExecutor
 
@@ -347,29 +373,52 @@ def exercise(home):
     print(
         client_run("check", *os.getenv("AGENTGATE_PUBLIC_PR", "").split()), flush=True
     )
+    original = gateway_workers()
+    assert len(original) == 2 and control_plane() not in original
+    zones = {
+        k(
+            "get",
+            "node",
+            node,
+            "-o",
+            "jsonpath={.metadata.labels.topology\\.kubernetes\\.io/zone}",
+        )
+        for node in original
+    }
+    assert zones == {"trial-a", "trial-b"}
+    print("Verified ready replicas on two distinct workers and zone labels", flush=True)
     with ThreadPoolExecutor(max_workers=1) as pool:
         ongoing = pool.submit(client_run, "load")
         time.sleep(12)
-        victim = k(
-            "get",
-            "pod",
-            "-l",
-            "app.kubernetes.io/instance=gate",
-            "-o",
-            "jsonpath={.items[0].metadata.name}",
+        victim = min(original)
+        k(
+            "drain",
+            victim,
+            "--ignore-daemonsets",
+            "--delete-emptydir-data",
+            "--timeout=60s",
         )
-        k("delete", "pod", victim, "--wait=false")
         k("rollout", "status", "deployment/gate", "--timeout=90s")
+        assert gateway_workers() == original - {victim}
+        assert (
+            k("get", "deployment", "gate", "-o", "jsonpath={.status.readyReplicas}")
+            == "2"
+        )
+        assert not ongoing.done(), "Worker drain outlasted traffic"
         print(ongoing.result(), flush=True)
+    k("uncordon", victim)
+    k("rollout", "restart", "deployment/gate")
+    k("rollout", "status", "deployment/gate", "--timeout=90s")
+    assert gateway_workers() == original
     assert (
         int(
             sql(
                 "SELECT count(*) FROM ag_events WHERE outcome='allowed' AND tool='k8s_workload_health'"
             )
         )
-        >= 241
+        >= 301
     )
-    print("Gateway pod replacement passed", flush=True)
+    print("Worker drain, rescheduling and rolling restart passed", flush=True)
     failover()
 
 

@@ -1,6 +1,15 @@
 const { chromium } = require("playwright");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
+const { createHmac } = require("node:crypto");
+
+// The disposable Keycloak realm uses a fresh synthetic TOTP credential per run.
+function reviewerCode(seed) {
+  const step=Buffer.alloc(8);
+  step.writeBigUInt64BE(BigInt(Math.floor(Date.now()/30000)));
+  const mac=createHmac("sha1",seed).update(step).digest();
+  return String((mac.readUInt32BE(mac[19]&15)&0x7fffffff)%1000000).padStart(6,"0");
+}
 const path = require("node:path");
 
 (async () => {
@@ -19,10 +28,19 @@ const path = require("node:path");
     await page.locator("#username").fill("reviewer");
     await page.locator("#password").fill(fs.readFileSync(path.join(process.argv[2],"reviewer"),"utf8").trim());
     await page.locator("#kc-login").click();
+    if(process.env.AGENTGATE_TEST_RUN){
+      await page.locator("#otp").waitFor();
+      assert.equal(new URL(page.url()).origin,"http://127.0.0.1:8188");
+      assert.equal(await page.getByText(/Workspace settings/).count(),0);
+      const seed=fs.readFileSync(path.join(process.argv[2],"test-otp"));
+      await page.locator("#otp").fill(reviewerCode(seed));
+      await page.locator("#kc-login").click();
+    }
     await page.waitForURL(origin+"/gateway*");
     await page.getByText(/Workspace settings/).click();
     await page.getByText(/PostgreSQL/).waitFor();
     assert.equal(page.url(),origin+"/gateway");
+    if(process.env.AGENTGATE_TEST_RUN)console.log("Keycloak password, TOTP and reviewer ACR validation passed");
     const approve=page.getByRole("button",{name:"Approve simulation"});
     await approve.waitFor();
     await shot("v2");

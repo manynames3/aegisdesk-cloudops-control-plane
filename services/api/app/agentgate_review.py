@@ -4,11 +4,13 @@ import json
 import os
 import sqlite3
 import time
+from functools import partial
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import PositiveInt, TypeAdapter
 
+from .agentgate.admission import Admission, Busy
 from .agentgate.audit import Search, health, search
 from .agentgate.core import Blocked, Call, Contract, Environment, Gateway, Identifier
 from .agentgate.database import field, placeholders
@@ -33,12 +35,18 @@ def review_router(gateway=None):
     ).validate_json(os.getenv("AGENTGATE_REVIEW_GRANTS", "{}"))
     router = APIRouter(prefix="/agentgate", tags=["AgentGate simulations"])
 
-    def oauth_human(request: Request):
+    admission = Admission()
+
+    async def oauth_human(request: Request):
         values = request.headers.getlist("authorization")
         if len(values) != 1 or not values[0].startswith("Bearer "):
             raise HTTPException(401, "missing_bearer_token")
         try:
-            return gw.verifier.verify(values[0][7:], reviewer=True)
+            return await admission.verify(
+                values[0][7:], partial(gw.verifier.verify, reviewer=True)
+            )
+        except Busy:
+            raise HTTPException(429, "rate_limited") from None
         except Blocked:
             raise HTTPException(401, "invalid_token") from None
         except OSError:

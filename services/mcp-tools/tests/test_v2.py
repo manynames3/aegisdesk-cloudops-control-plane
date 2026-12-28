@@ -423,3 +423,104 @@ def test_labels_follow_full_grant(local):
     ):
         old = principal.model_copy(update=change)
         assert gw.label(old) is None and not gw.active(old)
+
+
+def test_preverification_limit_preserves_known_bearers(local, monkeypatch):
+    import agentgate
+    from app.agentgate.admission import Admission
+    from starlette.testclient import TestClient
+
+    clock = [1]
+    admission = Admission(clock=lambda: clock[0])
+    monkeypatch.setattr(agentgate, "Admission", lambda: admission)
+    _, tokens = local
+    calls = 0
+
+    def counted(token):
+        nonlocal calls
+        calls += 1
+        return authenticate(token)
+
+    monkeypatch.setattr(agentgate, "authenticate", counted)
+    with TestClient(agentgate.create_app(), base_url="http://127.0.0.1:9187") as client:
+
+        def check(value):
+            return client.get(
+                "/mcp", headers={"Authorization": "Bearer " + value}
+            ).status_code
+
+        assert check(tokens["release"]) == 405
+        results = [check("invalid" + str(i)) for i in range(65)]
+        assert results == [401] * 60 + [429] * 5
+        assert calls == 61
+        assert check(tokens["release"]) == 405 and calls == 62
+        # An already-seen credential cannot skip revocation checks.
+        Path(os.environ["AGENTGATE_REGISTRY"]).write_text("{}")
+        assert check(tokens["release"]) == 429 and calls == 63
+        assert check(tokens["release"]) == 429 and calls == 63
+        clock[0] += 60
+        assert check(tokens["release"]) == 401 and calls == 64
+
+
+def test_reviewer_admission_before_verification(local, monkeypatch):
+    from app import agentgate_review
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    gw, _ = local
+    calls = 0
+
+    class Invalid:
+        def verify(self, token, *, reviewer):
+            nonlocal calls
+            assert reviewer
+            calls += 1
+            raise Blocked()
+
+    gw.verifier = Invalid()
+    gate = agentgate_review.Admission(clock=lambda: 0)
+    monkeypatch.setattr(agentgate_review, "Admission", lambda: gate)
+    app = FastAPI()
+    app.include_router(agentgate_review.review_router(gw))
+    with TestClient(app) as client:
+        results = [
+            client.get(
+                "/agentgate/requests", headers={"Authorization": f"Bearer bad{i}"}
+            ).status_code
+            for i in range(65)
+        ]
+    assert results == [401] * 60 + [429] * 5
+    assert calls == 60
+
+
+def test_admission_bounds_pending_workers_and_total_attempts(monkeypatch):
+    import asyncio
+
+    from app.agentgate import admission
+
+    async def exercise():
+        gate = admission.Admission(clock=lambda: 0)
+        release = asyncio.Event()
+        calls = 0
+
+        async def worker(verify, token):
+            nonlocal calls
+            calls += 1
+            await release.wait()
+            return verify(token)
+
+        monkeypatch.setattr(admission.anyio.to_thread, "run_sync", worker)
+        pending = [asyncio.create_task(gate.verify(str(i), str)) for i in range(8)]
+        await asyncio.sleep(0)
+        with pytest.raises(admission.Busy):
+            await gate.verify("excess", str)
+        assert calls == 8
+        release.set()
+        await asyncio.gather(*pending)
+        for _ in range(652):
+            assert await gate.verify("1", str) == "1"
+        with pytest.raises(admission.Busy):
+            await gate.verify("1", str)
+        assert calls == 660
+
+    asyncio.run(exercise())

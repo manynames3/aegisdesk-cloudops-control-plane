@@ -77,27 +77,29 @@ def load():
     # A new connection per call forces kube-proxy to select a ready endpoint.
     start = time.monotonic()
     samples = []
-    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
         for tick in range(60):
             time.sleep(max(0, start + tick - time.monotonic()))
             samples.extend(
-                pool.submit(rpc, "k8s_workload_health", source="shop") for _ in range(4)
+                pool.submit(rpc, "k8s_workload_health", source="shop")
+                for _ in range(8 if 15 <= tick < 30 else 4)
             )
     results = [f.result() for f in samples]
+    assert len(results) == 300
     assert all(item["pods"] for item, _ in results)
     times = sorted(t for _, t in results)
     print(
         "Kubernetes via MCP:",
         len(times),
         "successes, p50",
-        times[119],
+        times[149],
         "ms p95",
-        times[227],
+        times[284],
         "ms worst",
         times[-1],
         "ms",
     )
-    assert times[227] < 2000 and times[-1] < 5000
+    assert times[284] < 2000 and times[-1] < 5000
 
 
 if sys.argv[1] == "load":
