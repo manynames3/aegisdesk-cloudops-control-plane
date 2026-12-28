@@ -53,7 +53,8 @@ class Postgres:
 
 
 class Database:
-    def __init__(self, dsn=None):
+    def __init__(self, dsn=None, *, migrate=True):
+        self.pool = None
         self.dsn = dsn
         if not dsn:
             from ..store import DemoStore
@@ -63,6 +64,13 @@ class Database:
         else:
             self.store = self
         with self.connection() as db:
+            if not migrate:
+                applied = {
+                    r["version"] for r in db.execute("SELECT version FROM ag_schema")
+                }
+                if applied != {1, 2}:
+                    raise RuntimeError("run_schema_migration")
+                return
             if self.dsn:
                 db.execute("SELECT pg_advisory_xact_lock(12405412)")
             else:
@@ -82,21 +90,58 @@ class Database:
                             db.execute(statement)
                     db.execute("INSERT INTO ag_schema VALUES (?)", (version,))
 
+    @staticmethod
+    def options():
+        from psycopg.rows import dict_row
+
+        return {
+            "row_factory": dict_row,
+            "connect_timeout": 3,
+            "target_session_attrs": "read-write",
+            "options": "-c statement_timeout=4000 -c lock_timeout=2500 -c idle_in_transaction_session_timeout=10000",
+        }
+
+    @contextmanager
+    def serving(self, size):
+        if not self.dsn:
+            yield
+            return
+        from psycopg_pool import ConnectionPool
+
+        # Only long-lived servers start pool threads. CLI jobs and migrations use one-off sessions.
+        with ConnectionPool(
+            self.dsn,
+            kwargs=self.options(),
+            min_size=1,
+            max_size=size,
+            max_waiting=32,
+            timeout=2,
+            max_idle=60,
+            max_lifetime=600,
+            check=ConnectionPool.check_connection,
+            open=False,
+        ) as pool:
+            self.pool = pool
+            try:
+                yield
+            finally:
+                self.pool = None
+
     @contextmanager
     def connection(self):
         if self.dsn:
             import psycopg
-            from psycopg.rows import dict_row
+            from psycopg_pool import PoolTimeout, TooManyRequests
 
             try:
-                with psycopg.connect(
-                    self.dsn,
-                    row_factory=dict_row,
-                    connect_timeout=3,
-                    options="-c statement_timeout=4000 -c lock_timeout=2500",
-                ) as conn:
+                session = (
+                    self.pool.connection()
+                    if self.pool
+                    else psycopg.connect(self.dsn, **self.options())
+                )
+                with session as conn:
                     yield Postgres(conn)
-            except psycopg.Error:
+            except (psycopg.Error, PoolTimeout, TooManyRequests):
                 raise OSError("database_unavailable") from None
         else:
             db = sqlite3.connect(self.store.db_path, timeout=2.5)

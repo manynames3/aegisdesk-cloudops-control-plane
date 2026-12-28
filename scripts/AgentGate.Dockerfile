@@ -1,10 +1,10 @@
-FROM openpolicyagent/opa:1.16.1-static@sha256:6aeacdb587324ab38c83a572db8dca73e6f76c43a8ca25caa9d2fec83530c3a3 AS opa
-FROM python:3.12-slim AS runtime
+FROM openpolicyagent/opa:1.23.3-static@sha256:897ef5d4b6620fdefbf24cc2bcb82d1fddc66d0f89235f4ca723710b722323a2 AS opa
+FROM python:3.12-alpine@sha256:3ed2b2d6f92e4b4fce1ae0ea0e6759f05799626387ec288962e947565ab7d3dc AS runtime
 WORKDIR /srv
+RUN apk upgrade --no-cache
 COPY --from=opa /opa /usr/local/bin/opa
-COPY services/api/requirements.txt api.txt
-COPY services/mcp-tools/*requirements.txt ./
-RUN pip install --no-cache-dir -r api.txt -r requirements.txt -r agentgate-requirements.txt && pip check
+COPY services/mcp-tools/agentgate.lock ./
+RUN pip install --no-cache-dir --only-binary=:all: --require-hashes -r agentgate.lock && pip check
 ENV PYTHONPATH=/srv PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 AWS_EC2_METADATA_DISABLED=true \
     AEGISDESK_OPA_EXECUTABLE=/usr/local/bin/opa AEGISDESK_OPA_POLICY_PATH=/srv/policies \
     AEGISDESK_POLICY_MODE=opa_subprocess AGENTGATE_CONTAINER=1 AGENTGATE_WEB_ROOT=/srv/web \

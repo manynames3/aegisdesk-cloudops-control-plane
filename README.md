@@ -102,7 +102,7 @@ The AWS evaluation does **not** host AgentGate. For a self-hosted pilot, start w
 [![CI](https://github.com/manynames3/aegisdesk-cloudops-control-plane/actions/workflows/ci.yml/badge.svg)](https://github.com/manynames3/aegisdesk-cloudops-control-plane/actions/workflows/ci.yml)
 [![MIT License](https://img.shields.io/badge/license-MIT-126b68)](LICENSE)
 
-The [v2 workflow](.github/workflows/ci.yml) adds shared OAuth and PostgreSQL, concurrent report generation, browser sign-in, a backup restore, a database outage and deployment template tests.
+The [v2 workflow](.github/workflows/ci.yml) tests concurrent approvals and a PostgreSQL restore. It also scans the runtime image and [installs two replicas in Kubernetes](docs/integrations/agentgate-v2.md#exercise-the-deployment), replaces a pod under traffic and promotes a database standby. The [release boundary](docs/integrations/agentgate-v2.md#release-boundary) explains what still requires a customer pilot.
 
 The [v1.0 candidate CI run](https://github.com/manynames3/aegisdesk-cloudops-control-plane/actions/runs/52128305015) passed all ten jobs. It exercised **32 gateway cases** with four fictional Terraform plans processed by [TerraGate](https://github.com/manynames3/terragate), plus **81 API tests**, **15 Rego tests**, **15 browser tests** and **4 Terraform tests**.
 

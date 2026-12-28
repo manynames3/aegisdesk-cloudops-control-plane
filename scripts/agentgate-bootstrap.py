@@ -79,7 +79,7 @@ def valid_imports(python):
         run(
             python,
             "-c",
-            "import importlib.util as u; import sys; sys.exit(any(u.find_spec(m) is None for m in ('mcp','fastapi','opentelemetry','uvicorn','jwt','boto3','pytest','psycopg')))",
+            "import importlib.util as u; import sys; sys.exit(any(u.find_spec(m) is None for m in ('mcp','fastapi','opentelemetry','uvicorn','jwt','boto3','pytest','psycopg','psycopg_pool')))",
         )
     except subprocess.CalledProcessError:
         return False

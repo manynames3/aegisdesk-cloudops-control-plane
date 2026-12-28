@@ -6,6 +6,8 @@ import time
 import httpx
 import jwt
 
+from .config import trust
+
 
 class Verifier:
     def __init__(self, config):
@@ -13,13 +15,19 @@ class Verifier:
         self.lock = threading.Lock()
         self.keys = {}
         self.until = 0
+        self.retry_at = 0
 
     def keys_now(self):
         with self.lock:
             if time.monotonic() >= self.until:
+                if time.monotonic() < self.retry_at:
+                    raise OSError("identity_unavailable")
                 try:
                     r = httpx.get(
-                        self.config.identity.jwks_url, trust_env=False, timeout=2
+                        self.config.identity.jwks_url,
+                        trust_env=False,
+                        timeout=2,
+                        verify=trust(self.config.identity.private_ca),
                     )
                     r.raise_for_status()
                     keys = {
@@ -32,6 +40,7 @@ class Verifier:
                     if not keys:
                         raise ValueError()
                 except (
+                    OSError,
                     httpx.HTTPError,
                     ValueError,
                     KeyError,
@@ -39,6 +48,7 @@ class Verifier:
                     AttributeError,
                     jwt.PyJWTError,
                 ):
+                    self.retry_at = time.monotonic() + 2
                     raise OSError("identity_unavailable") from None
                 self.keys = keys
                 self.until = time.monotonic() + 60
@@ -61,6 +71,14 @@ class Verifier:
                 audience=audience,
                 options={"require": ["exp", "iat", "sub", "iss", "aud", "azp"]},
             )
+            if (
+                type(c["exp"]) is not int
+                or type(c["iat"]) is not int
+                or not 0 < c["exp"] - c["iat"] <= i.max_token_seconds
+            ):
+                raise ValueError()
+            if reviewer and i.reviewer_acr and c.get("acr") != i.reviewer_acr:
+                raise ValueError()
             if c.get("typ") != "Bearer" or c["aud"] not in (audience, [audience]):
                 raise ValueError()
             g = next(

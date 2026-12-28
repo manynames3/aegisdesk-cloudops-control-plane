@@ -2,6 +2,7 @@
 
 import os
 import re
+import ssl
 from pathlib import Path
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
@@ -26,7 +27,16 @@ class Grant(Strict):
     label: Name | None = None
 
 
+def trust(private):
+    if private:
+        return ssl.create_default_context(cafile="/var/run/agentgate/trust/ca.crt")
+    return True
+
+
 class Identity(Strict):
+    private_ca: bool = False
+    max_token_seconds: int = Field(default=900, ge=60, le=3600)
+    reviewer_acr: Name | None = None
     issuer: str
     jwks_url: str
     reviewer_audience: str
@@ -41,10 +51,48 @@ class Source(Strict):
     endpoint: str
     token_env: Secret | None = None
     target: str = ""
-    region: Name = "us-east-1"
+    private_ca: bool = False
+    in_cluster: bool = False
+    public_repository: bool = False
+
+    def credential(self):
+        if self.in_cluster:
+            return Path("/var/run/agentgate/kube/token").read_text().strip()
+        if self.token_env:
+            return os.getenv(self.token_env)
+        return None
+
+    def configured(self):
+        try:
+            return (
+                self.public_repository or self.kind == "aws" or bool(self.credential())
+            )
+        except OSError:
+            return False
 
     @model_validator(mode="after")
     def validate_source(self):
+        if self.public_repository and (
+            self.kind != "github"
+            or self.endpoint != "https://api.github.com"
+            or self.token_env
+        ):
+            raise ValueError(
+                "public access requires the GitHub public API without a token"
+            )
+        if self.in_cluster and (
+            self.kind != "kubernetes"
+            or self.endpoint != "https://kubernetes.default.svc"
+            or self.token_env
+        ):
+            raise ValueError(
+                "projected credentials require the internal Kubernetes endpoint"
+            )
+        if self.token_env and (
+            self.token_env.startswith(("AGENTGATE_", "AWS_", "AEGISDESK_"))
+            or not self.token_env.endswith("_TOKEN")
+        ):
+            raise ValueError("dedicated connector token required")
         if self.kind == "aws":
             if self.token_env:
                 raise ValueError("AWS fixtures never accept credentials")
@@ -54,7 +102,7 @@ class Source(Strict):
                 "fixtures",
             ):
                 raise ValueError("only local AWS simulators are supported")
-        elif not self.token_env:
+        elif not (self.token_env or self.in_cluster or self.public_repository):
             raise ValueError("connector secret reference required")
         elif self.kind == "github" and not re.fullmatch(
             r"[\w-]+/[\w-][\w.-]*", self.target
@@ -75,6 +123,7 @@ class Settings(Strict):
     database_env: Secret | None = None
     identity: Identity | None = None
     sources: dict[Name, Source] = Field(default_factory=dict)
+    pool_size: int = Field(default=8, ge=1, le=32)
     retention_days: int = Field(default=90, ge=1, le=3650)
     pending_per_subject: int = Field(default=10, ge=1, le=100)
     pending_per_review: int = Field(default=20, ge=1, le=500)
@@ -91,9 +140,26 @@ class Settings(Strict):
             raise ValueError("shared profiles require PostgreSQL and OAuth")
         if urlsplit(self.origin).path or self.origin.endswith("/"):
             raise ValueError("origin must have no path")
+        references = {}
+        for source in self.sources.values():
+            if source.token_env:
+                owner = (
+                    source.team,
+                    source.environment,
+                    source.kind,
+                    source.endpoint,
+                    source.target,
+                )
+                if source.token_env == self.database_env or (
+                    self.profile == "self-hosted"
+                    and references.setdefault(source.token_env, owner) != owner
+                ):
+                    raise ValueError("credential scope conflict")
         urls = [self.origin, *[s.endpoint for s in self.sources.values()]]
         if self.identity:
             i = self.identity
+            if self.profile == "self-hosted" and not i.reviewer_acr:
+                raise ValueError("reviewer assurance required")
             urls.extend([i.issuer, i.jwks_url])
             if not i.reviewer_audience or i.reviewer_audience == self.origin + "/mcp":
                 raise ValueError("separate audiences required")

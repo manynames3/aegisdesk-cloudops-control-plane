@@ -30,8 +30,15 @@ const path = require("node:path");
     assert(await page.evaluate(()=>document.body.scrollWidth<=window.innerWidth));
     await shot("v2-mobile");
     await approve.click();
+    let statuses=[];
+    await page.route("**/agentgate/requests/*/simulate", async route=>{
+      const attempts=await Promise.all(Array.from({length:4},()=>route.fetch()));
+      statuses=attempts.map(result=>result.status()).sort();
+      await route.fulfill({response:attempts.find(result=>result.ok()) ?? attempts[0]});
+    });
     await page.getByText("Generate report").click();
     await page.getByText(/No changes applied/).waitFor();
+    assert.deepEqual(statuses,[200,409,409,409]);
     await page.getByText("View request trace").click();
     await page.getByText("simulated",{exact:true}).first().waitFor();
     await page.getByText(/Gateway activity ·/).waitFor();

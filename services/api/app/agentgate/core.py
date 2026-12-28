@@ -10,21 +10,17 @@ from pathlib import Path
 from typing import Annotated, Literal
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
+from pydantic import Field, TypeAdapter, ValidationError
 
 from ..models import Role
 from ..policy_engine import PolicyEngine
 from . import telemetry
+from .config import Env as Environment
+from .config import Name as Identifier
+from .config import Strict as Contract
 from .config import load
 from .database import Database
 from .identity import Verifier
-
-Environment = Literal["dev", "staging", "prod"]
-Identifier = Annotated[str, Field(pattern=r"^[a-zA-Z0-9_-]{1,80}$")]
-
-
-class Contract(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
 
 class Principal(Contract):
@@ -83,7 +79,9 @@ class Gateway(Database):
         ):
             raise RuntimeError("AgentGate requires local OPA and an isolated store")
         self.revision = self.policy_digest()
-        super().__init__(self.config.dsn())
+        super().__init__(
+            self.config.dsn(), migrate=self.config.profile != "self-hosted"
+        )
 
     def policy_digest(self):
         root = Path(self.policy.settings.opa_policy_path)
@@ -95,16 +93,25 @@ class Gateway(Database):
             )
         return digest("".join(hashes))
 
+    def grant(self, p):
+        if self.verifier:
+            return next(
+                (
+                    g
+                    for g in self.config.identity.grants
+                    if g.subject == p.subject
+                    and g.client == p.client
+                    and g.team == p.team
+                    and g.scope == p.scope
+                    and set(g.environments) == set(p.environments)
+                ),
+                None,
+            )
+        return None
+
     def active(self, p):
         if self.verifier:
-            return any(
-                g.subject == p.subject
-                and g.client == p.client
-                and g.team == p.team
-                and g.scope == p.scope
-                and set(g.environments) == set(p.environments)
-                for g in self.config.identity.grants
-            )
+            return self.grant(p) is not None
         return any(
             g.expires > time.time()
             and g.model_dump(exclude={"expires"}) == p.model_dump(exclude={"expires"})
@@ -112,16 +119,8 @@ class Gateway(Database):
         )
 
     def label(self, p):
-        if self.verifier:
-            return next(
-                (
-                    g.label
-                    for g in self.config.identity.grants
-                    if g.client == p.client and g.subject == p.subject
-                ),
-                None,
-            )
-        return None
+        grant = self.grant(p)
+        return grant.label if grant else None
 
     def prune(self):
         cutoff = time.time() - self.config.retention_days * 86400

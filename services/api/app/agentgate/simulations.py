@@ -70,6 +70,15 @@ def require_release(gateway, p, review):
         raise Blocked("resource_unavailable")
 
 
+def active_sql(db):
+    policy = (
+        "payload::jsonb ->> 'policy'"
+        if hasattr(db, "conn")
+        else "json_extract(payload,'$.policy')"
+    )
+    return f"status IN ('pending','approved') AND expires>? AND {policy}=?"
+
+
 def create(call, args):
     p, gw = call.principal, call.gateway
     key = digest(json.dumps([p.team, p.subject, p.client, args.idempotency_key]))
@@ -108,8 +117,8 @@ def create(call, args):
             f"""SELECT
             COUNT(CASE WHEN {field(db, "principal", "subject")}=? THEN 1 END) AS by_subject,
             COUNT(CASE WHEN review_id=? THEN 1 END) AS by_review
-            FROM ag_requests WHERE team=? AND status IN ('pending','approved') AND expires>?""",
-            (p.subject, args.review_id, p.team, now),
+            FROM ag_requests WHERE team=? AND {active_sql(db)}""",
+            (p.subject, args.review_id, p.team, now, gw.revision),
         ).fetchone()
         if (
             counts["by_subject"] >= gw.config.pending_per_subject

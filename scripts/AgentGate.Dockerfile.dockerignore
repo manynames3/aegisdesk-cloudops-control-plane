@@ -1,6 +1,5 @@
 **
-!services/api/requirements.txt
-!services/mcp-tools/*requirements.txt
+!services/mcp-tools/agentgate.lock
 !services/mcp-tools/agentgate.py
 !services/api/app/agentgate/*.py
 !services/api/app/__init__.py

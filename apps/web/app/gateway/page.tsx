@@ -5,7 +5,7 @@ import { ArrowRight, ShieldCheck } from "lucide-react";
 import { AgentGate } from "../agentgate";
 import styles from "./page.module.css";
 
-type Config = {issuer:string;client:string;organization:string;profile:string};
+type Config = {acr?:string;issuer:string;client:string;organization:string;profile:string};
 type Workspace = {team:string;environments:string[];database:string;retention_days:number;policy:string;
   sources:{name:string;kind:string;environment:string;configured:boolean}[]};
 
@@ -21,6 +21,7 @@ async function signIn(config:Config) {
   sessionStorage.setItem("login",JSON.stringify({state,verifier}));
   const params=new URLSearchParams({response_type:"code",client_id:config.client,scope:"openid",
     redirect_uri:redirect(),state,code_challenge:encode(new Uint8Array(challenge)),code_challenge_method:"S256"});
+  if(config.acr)params.set("acr_values",config.acr);
   location.assign(config.issuer+"/protocol/openid-connect/auth?"+params);
 }
 

@@ -8,6 +8,8 @@
     "issuer": "https://login.example.test/realms/platform",
     "jwks_url": "https://login.example.test/realms/platform/protocol/openid-connect/certs",
     "reviewer_audience": "agentgate-review",
+    "reviewer_acr": "2",
+    "max_token_seconds": 900,
     "reviewer_client": "review-ui",
     "grants": [
       {"subject":"replace-service-id","client":"diagnostics","team":"shop","environments":["dev"],"scope":"triage"},

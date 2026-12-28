@@ -1,13 +1,14 @@
 """Bounded read adapters. The operator pins the service and tenant, never the caller."""
 
 import json
-import os
+import ssl
 import time
 from typing import Literal
 
 import httpx
 from pydantic import Field
 
+from .config import trust
 from .core import Blocked, Contract, Identifier, digest
 
 
@@ -72,8 +73,8 @@ def available(gw, p, name):
 def fetch(source, path):
     headers = {"Accept-Encoding": "identity"}
     deadline = time.monotonic() + 2.5
-    if source.token_env:
-        token = os.environ.get(source.token_env)
+    if source.token_env or source.in_cluster:
+        token = source.credential()
         if not token:
             raise Blocked("connector_unavailable")
         headers["Authorization"] = "Bearer " + token
@@ -84,6 +85,9 @@ def fetch(source, path):
             headers=headers,
             timeout=2,
             trust_env=False,
+            verify=ssl.create_default_context(cafile="/var/run/agentgate/kube/ca.crt")
+            if source.in_cluster
+            else trust(source.private_ca),
             follow_redirects=False,
         ) as r:
             r.raise_for_status()
@@ -113,46 +117,55 @@ def read(call, args):
     call.environment = src.environment
     call.resource = digest(args.model_dump_json())[:16]
     if src.kind == "aws":
-        # Local CloudWatch export service only. No AWS SDK or AWS credentials.
-        data = fetch(src, "/alarms")
-        states = [a["StateValue"] for a in data["MetricAlarms"]]
-        return Alarms(
-            total=len(states),
-            alarming=states.count("ALARM"),
-            insufficient_data=states.count("INSUFFICIENT_DATA"),
-            truncated=bool(data.get("NextToken")),
-        )
+        return alarms(src)
     if src.kind == "github":
-        files = fetch(
-            src, f"/repos/{src.target}/pulls/{args.number}/files?per_page=100"
-        )
-        if not isinstance(files, list) or len(files) > 100:
-            raise Blocked("invalid_evidence")
-        paths = [f["filename"].lower() for f in files]
-        return Risk(
-            changed_files=len(paths),
-            infrastructure=sum(
-                x.endswith((".tf", ".tfvars"))
-                or x.startswith(("infra/", "helm/", "k8s/"))
-                for x in paths
-            ),
-            sensitive_paths=sum(
-                any(
-                    k in x
-                    for k in (
-                        "secret",
-                        "iam",
-                        "auth",
-                        ".env",
-                        ".github/workflows/",
-                        "policies/",
-                    )
+        return risk(src, args.number)
+    return workload(call, src)
+
+
+def alarms(src):
+    # Local CloudWatch export service only. No AWS SDK or AWS credentials.
+    data = fetch(src, "/alarms")
+    states = [a["StateValue"] for a in data["MetricAlarms"]]
+    return Alarms(
+        total=len(states),
+        alarming=states.count("ALARM"),
+        insufficient_data=states.count("INSUFFICIENT_DATA"),
+        truncated=bool(data.get("NextToken")),
+    )
+
+
+def risk(src, number):
+    files = fetch(src, f"/repos/{src.target}/pulls/{number}/files?per_page=100")
+    if not isinstance(files, list) or len(files) > 100:
+        raise Blocked("invalid_evidence")
+    paths = [f["filename"].lower() for f in files]
+    return Risk(
+        changed_files=len(paths),
+        infrastructure=sum(
+            x.endswith((".tf", ".tfvars")) or x.startswith(("infra/", "helm/", "k8s/"))
+            for x in paths
+        ),
+        sensitive_paths=sum(
+            any(
+                k in x
+                for k in (
+                    "secret",
+                    "iam",
+                    "auth",
+                    ".env",
+                    ".github/workflows/",
+                    "policies/",
                 )
-                for x in paths
-            ),
-            tests_in_page=any("test" in x or ".spec." in x for x in paths),
-            truncated=len(paths) == 100,
-        )
+            )
+            for x in paths
+        ),
+        tests_in_page=any("test" in x or ".spec." in x for x in paths),
+        truncated=len(paths) == 100,
+    )
+
+
+def workload(call, src):
     pages = []
 
     def listing(api, resource):
@@ -197,7 +210,14 @@ def read(call, args):
         return Timeline(
             events=sorted(points, reverse=True)[:30],
             rollout_revisions=sorted(revisions),
-            unavailable_replicas=max(0, desired - available_count),
+            unavailable_replicas=sum(
+                max(
+                    0,
+                    d["spec"].get("replicas", 1)
+                    - d.get("status", {}).get("availableReplicas", 0),
+                )
+                for d in deploy
+            ),
             truncated=any(pages) or len(points) > 30,
         )
     pods = listing("api/v1", "pods")

@@ -18,6 +18,10 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 root = Path(__file__).resolve().parent
 os.chdir(root)
 workspace = hashlib.sha256(str(root).encode()).hexdigest()[:10]
+if run_id := os.getenv("AGENTGATE_TEST_RUN"):
+    if not run_id.isalnum() or not run_id.isascii():
+        raise SystemExit("Invalid test run")
+    workspace += "-" + run_id
 home = Path.home() / ".local/share" / ("agentgate-" + workspace)
 os.environ["AGENTGATE_HOME"] = str(home)
 origin = "http://127.0.0.1:9187"
@@ -409,14 +413,6 @@ def main():
         compose("exec", "-T", "gateway", "python", "-m", "app.agentgate.ops", action)
     elif action == "verify":
         verify()
-        compose(
-            "exec",
-            "-T",
-            "gateway",
-            "python",
-            "-c",
-            Path("evals/agentgate/postgres.py").read_text(),
-        )
     elif action == "token":
         if sys.stdout.isatty():
             raise SystemExit("Use ./agentgate connect for shell instructions")

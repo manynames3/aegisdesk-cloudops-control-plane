@@ -26,6 +26,15 @@ variable "existing_secret" {
   type = string
 }
 
+variable "trust_config_map" {
+  type    = string
+  default = ""
+}
+variable "workload_service_account" {
+  type    = string
+  default = ""
+}
+
 resource "helm_release" "agentgate" {
   name             = "agentgate"
   namespace        = var.namespace
@@ -33,8 +42,10 @@ resource "helm_release" "agentgate" {
   atomic           = true
   create_namespace = false
   values = [yamlencode({
-    image          = var.image
-    existingSecret = var.existing_secret
-    origin         = var.origin
+    image                  = var.image
+    existingSecret         = var.existing_secret
+    origin                 = var.origin
+    trustConfigMap         = var.trust_config_map
+    workloadServiceAccount = var.workload_service_account
   })]
 }

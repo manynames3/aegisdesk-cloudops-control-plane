@@ -2,7 +2,6 @@
 
 import argparse
 import json
-import os
 import sys
 import time
 from pathlib import Path
@@ -101,10 +100,20 @@ def seed(gw):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument(
-        "operation", choices=["seed", "prune", "doctor", "import-incident"]
+        "operation", choices=["seed", "prune", "doctor", "import-incident", "migrate"]
     )
     parser.add_argument("--team")
     args = parser.parse_args()
+    if args.operation == "migrate":
+        from .config import load
+        from .database import Database
+
+        config = load()
+        if config.profile != "self-hosted":
+            raise SystemExit("Requires self-hosted configuration")
+        Database(config.dsn())
+        print("Schema ready")
+        raise SystemExit(0)
     gw = Gateway()
     if args.operation == "seed":
         seed(gw)
@@ -118,9 +127,6 @@ if __name__ == "__main__":
     else:
         if not gw.ready():
             raise SystemExit("Gateway unavailable")
-        if any(
-            s.token_env and not os.getenv(s.token_env)
-            for s in gw.config.sources.values()
-        ):
+        if any(not s.configured() for s in gw.config.sources.values()):
             raise SystemExit("Missing connector credential")
         print(gw.config.profile, "ready", gw.revision[:16])

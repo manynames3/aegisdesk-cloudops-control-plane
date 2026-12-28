@@ -12,7 +12,7 @@ from pydantic import PositiveInt, TypeAdapter
 from .agentgate.audit import Search, health, search
 from .agentgate.core import Blocked, Call, Contract, Environment, Gateway, Identifier
 from .agentgate.database import field, placeholders
-from .agentgate.simulations import Human, find, transition, view
+from .agentgate.simulations import Human, active_sql, find, transition, view
 from .auth import require_manager_or_admin
 from .models import Actor
 from .policy_engine import PolicyUnavailable
@@ -60,6 +60,8 @@ def review_router(gateway=None):
         human: Annotated[Human, Depends(oauth_human if gw.verifier else local_human)],
     ):
         try:
+            if gw.verifier:
+                gw.charge(human, "review")
             allowed = tuple(
                 env
                 for env in human.environments
@@ -70,6 +72,8 @@ def review_router(gateway=None):
             yield human.model_copy(update={"environments": allowed})
         except Blocked as exc:
             code = str(exc)
+            if code == "rate_limited":
+                raise HTTPException(429, "rate_limited") from None
             status = (
                 404
                 if code == "resource_unavailable"
@@ -88,11 +92,11 @@ def review_router(gateway=None):
         with gw.connection() as db:
             # Anchor on a scoped row, never accept an arbitrary offset or foreign ID.
             sql = f"""WITH visible AS (
-                SELECT *, CASE WHEN status IN ('pending','approved') AND expires>? THEN 0 ELSE 1 END AS priority
+                SELECT *, CASE WHEN {active_sql(db)} THEN 0 ELSE 1 END AS priority
                 FROM ag_requests WHERE team=? AND
                 {field(db, "review", "environment")} IN ({placeholders(human.environments)})
             ) SELECT * FROM visible """
-            params = [time.time(), human.team, *human.environments]
+            params = [time.time(), gw.revision, human.team, *human.environments]
             if after:
                 sql += "WHERE (priority,expires,id) > (SELECT priority,expires,id FROM visible WHERE id=?) "
                 params.append(after)
@@ -119,8 +123,7 @@ def review_router(gateway=None):
                     "name": name,
                     "kind": source.kind,
                     "environment": source.environment,
-                    "configured": not source.token_env
-                    or bool(os.getenv(source.token_env)),
+                    "configured": source.configured(),
                 }
                 for name, source in gw.config.sources.items()
                 if source.team == human.team

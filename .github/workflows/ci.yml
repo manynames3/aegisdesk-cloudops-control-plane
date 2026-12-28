@@ -135,7 +135,8 @@ jobs:
       - uses: actions/checkout@v6
       - name: Install OPA
         run: |
-          curl -fsSL -o opa https://openpolicyagent.org/downloads/v1.16.1/opa_linux_amd64_static
+          curl -fsSL -o opa https://openpolicyagent.org/downloads/v1.23.3/opa_linux_amd64_static
+          echo "eb9f15fa31dcef64b0becae753dbd3e27ec6fe7641748614d4ea7903af50bd1c  opa" | sha256sum -c -
           chmod +x opa
           sudo mv opa /usr/local/bin/opa
           opa version
@@ -241,12 +242,32 @@ jobs:
           node-version: "22"
       - name: Verify OAuth, all tools, concurrent approvals, browser and PostgreSQL restore
         run: bash scripts/test-agentgate-v2.sh
+      - name: Scan runtime image and generate CycloneDX inventory
+        run: |
+          curl -fsSL --retry 3 -o trivy.tar.gz https://github.com/aquasecurity/trivy/releases/download/v0.76.2/trivy_0.76.2_Linux-64bit.tar.gz
+          echo "bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf  trivy.tar.gz" | sha256sum -c -
+          tar -xzf trivy.tar.gz trivy
+          ./trivy image --image-src docker --scanners vuln --severity HIGH,CRITICAL --exit-code 1 agentgate-local:2
+          ./trivy image --image-src docker --format cyclonedx --output agentgate.cdx.json agentgate-local:2
+      - uses: actions/upload-artifact@v4
+        with:
+          name: agentgate-sbom
+          path: agentgate.cdx.json
+          if-no-files-found: error
       - name: Validate the internal-only chart
         run: |
           options="origin=https://gateway.example.test,image=agentgate:2,existingSecret=agentgate-settings"
           helm lint infra/helm/agentgate --set "$options"
           helm template agentgate infra/helm/agentgate --set "$options" >/dev/null
           if helm template agentgate infra/helm/agentgate --set "$options" --set origin=http://invalid; then exit 1; fi
+
+      - name: Verify self-hosted TLS, scoped Kubernetes reads, replica replacement and database promotion
+        run: |
+          curl -fsSL --retry 3 -o kind https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64
+          echo "aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d  kind" | sha256sum -c -
+          chmod +x kind
+          export PATH="$PWD:$PATH"
+          bash scripts/test-agentgate-kind.sh
 
   infra:
     runs-on: ubuntu-latest

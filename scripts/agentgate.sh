@@ -13,15 +13,15 @@ fi
 py="$base/bin/python"
 
 case "$(uname -sm)" in
-  'Darwin arm64') arch=darwin_arm64_static; sha=d65de832256647076d82621ca46303dd562ffd288e155a12952eee736b16ef45 ;;
-  'Darwin x86_64') arch=darwin_amd64; sha=7e71d8ed122bb7e4d5382f98c2df6e86125c1f96e7f604c6d3f06f7b412d3a75 ;;
-  'Linux x86_64') arch=linux_amd64_static; sha=dc00b1c32c52f1557f7f127940bc3f1de6c507fdfbe0446f19d3b19ca5786494 ;;
-  'Linux aarch64') arch=linux_arm64_static; sha=8ecced76825d91b538ba4a7a357424f147056e961d017d59efa670bac5bf0ec2 ;;
+  'Darwin arm64') arch=darwin_arm64_static; sha=25bb390076004088c21f5f8ecf99ff75f3d7510a208217301d8d009bc7d384f1 ;;
+  'Darwin x86_64') arch=darwin_amd64; sha=dd9596c39197c7aed6d828c96e44dab7014897f0dc50de1cb2f9c62a7fb8198d ;;
+  'Linux x86_64') arch=linux_amd64_static; sha=eb9f15fa31dcef64b0becae753dbd3e27ec6fe7641748614d4ea7903af50bd1c ;;
+  'Linux aarch64') arch=linux_arm64_static; sha=74ebcc877967025eefbf609436ae620470ddb6a504547d577b717c5610fc85c5 ;;
   *) echo "Unsupported local OPA platform" >&2; exit 1 ;;
 esac
-opa="$base/opa-1.16.1"
+opa="$base/opa-1.23.3"
 if [[ ! -f "$opa" ]]; then
-  curl --fail --silent --show-error --location --retry 2 "https://openpolicyagent.org/downloads/v1.16.1/opa_$arch" -o "$opa.download"
+  curl --fail --silent --show-error --location --retry 2 "https://openpolicyagent.org/downloads/v1.23.3/opa_$arch" -o "$opa.download"
   mv "$opa.download" "$opa"
 fi
 "$py" -c 'import sys,hashlib;sys.exit(0 if hashlib.file_digest(open(sys.argv[1],"rb"),"sha256").hexdigest()==sys.argv[2] else "OPA checksum mismatch")' "$opa" "$sha"

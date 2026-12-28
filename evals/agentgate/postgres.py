@@ -34,7 +34,14 @@ if __name__ == "__main__":
         )
 
     requester = actor("release", Principal, "employee")
-    human = actor("reviewer", Human, "manager")
+    human = Human(
+        subject="synthetic-race",
+        client="test-harness",
+        role="manager",
+        team=requester.team,
+        environments=("dev",),
+        expires=int(time.time()) + 300,
+    )
     with gw.connection() as db:
         review = load_current(db, requester.team, "review_demo")
     args = {

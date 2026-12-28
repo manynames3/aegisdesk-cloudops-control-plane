@@ -5,6 +5,7 @@ import hmac
 import json
 import os
 import re
+import sqlite3
 import time
 from contextlib import asynccontextmanager
 
@@ -204,6 +205,11 @@ def create_app():
                     await anyio.to_thread.run_sync(
                         gateway.charge, scope["principal"], "discovery"
                     )
+            except (OSError, sqlite3.Error):
+                telemetry.reject("storage_unavailable")
+                return await JSONResponse({"error": "service_unavailable"}, 503)(
+                    scope, receive, send
+                )
             except Blocked:
                 telemetry.reject("quota")
                 return await JSONResponse({"error": "rate_limited"}, 429)(
@@ -227,10 +233,11 @@ def create_app():
 
     @asynccontextmanager
     async def lifespan(app):
-        if not gateway.ready():
-            raise RuntimeError("policy_probe_failed")
-        async with manager.run():
-            yield
+        with gateway.serving(gateway.config.pool_size):
+            if not await anyio.to_thread.run_sync(gateway.ready):
+                raise RuntimeError("policy_probe_failed")
+            async with manager.run():
+                yield
 
     async def metrics(request: Request):
         verifier = os.environ.get("AGENTGATE_METRICS_DIGEST")

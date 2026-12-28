@@ -79,6 +79,7 @@ def standalone(gateway, routes, lifespan):
         return {
             "issuer": identity.issuer,
             "client": identity.reviewer_client,
+            "acr": identity.reviewer_acr,
             "organization": config.organization,
             "profile": config.profile,
         }

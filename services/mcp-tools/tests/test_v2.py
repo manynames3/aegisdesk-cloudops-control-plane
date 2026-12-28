@@ -284,7 +284,21 @@ def test_verifier_claims_and_unavailable_issuer(monkeypatch):
     assert verifier.verify(token()).scope == "triage"
     with pytest.raises(Blocked):
         verifier.verify(token(), reviewer=True)
+    reviewer = next(g for g in settings.identity.grants if g.scope == "reviewer")
+    review = {
+        "sub": reviewer.subject,
+        "azp": reviewer.client,
+        "aud": settings.identity.reviewer_audience,
+    }
+    for assurance in [None, "1", "0"]:
+        with pytest.raises(Blocked):
+            verifier.verify(token(**review, acr=assurance), reviewer=True)
+    assert (
+        verifier.verify(token(**review, acr="2"), reviewer=True).subject
+        == reviewer.subject
+    )
     for invalid in [
+        {"exp": now + 901},
         {"iss": "https://other.test"},
         {"sub": "unmapped"},
         {"exp": now - 1},
@@ -302,3 +316,110 @@ def test_verifier_claims_and_unavailable_issuer(monkeypatch):
     monkeypatch.setattr(httpx, "get", unavailable)
     with pytest.raises(OSError, match="identity_unavailable"):
         verifier.verify(token())
+
+
+def test_mixed_rollout_keeps_each_deficit(local, monkeypatch):
+    from app.agentgate import connectors
+
+    gw, tokens = local
+    source = Source(
+        kind="kubernetes",
+        environment="dev",
+        team="alpha",
+        endpoint="http://fixtures",
+        target="shop",
+        token_env="TEST_TOKEN",
+    )
+    gw.config = Settings(sources={"shop": source})
+
+    def fetch(_source, path):
+        if "events" in path:
+            return {"items": []}
+        return {
+            "items": [
+                {
+                    "spec": {"replicas": 2},
+                    "status": {"availableReplicas": n},
+                    "metadata": {},
+                }
+                for n in (4, 0)
+            ]
+        }
+
+    monkeypatch.setattr(connectors, "fetch", fetch)
+    result = dispatch(
+        gw, authenticate(tokens["triage"]), "k8s_incident_timeline", {"source": "shop"}
+    )
+    assert result["unavailable_replicas"] == 2
+
+
+def test_old_policy_does_not_exhaust_pending_budget(local):
+    gw, tokens = local
+    seed(gw)
+    gw.config = gw.config.model_copy(
+        update={"pending_per_subject": 1, "pending_per_review": 1}
+    )
+    principal = authenticate(tokens["release"])
+    rid = dispatch(gw, principal, "approval_request_create", request_args())[
+        "request_id"
+    ]
+    with gw.connection() as db:
+        payload = json.loads(
+            db.execute("SELECT payload FROM ag_requests WHERE id=?", (rid,)).fetchone()[
+                "payload"
+            ]
+        )
+        db.execute(
+            "UPDATE ag_requests SET payload=? WHERE id=?",
+            (json.dumps(payload | {"policy": "0" * 64}), rid),
+        )
+    with pytest.raises(Blocked):
+        transition(gw, actor(), rid, 1, "approve")
+    receipt = dispatch(
+        gw,
+        principal,
+        "approval_request_create",
+        request_args() | {"idempotency_key": "new"},
+    )
+    assert receipt["status"] == "pending"
+
+
+def test_connector_credentials_are_scoped():
+    sample = json.loads(Path("ops/agentgate/self-hosted.example.json").read_text())
+    repo = sample["sources"]["shop-repo"]
+    for patch in (
+        {"token_env": "AGENTGATE_DATABASE_URL"},
+        {"public_repository": True},
+        {"token_env": "AWS_SESSION_TOKEN"},
+        {"in_cluster": True},
+        {"team": "another"},
+    ):
+        with pytest.raises(ValueError):
+            Settings.model_validate(
+                sample | {"sources": {"one": repo, "two": repo | patch}}
+            )
+    with pytest.raises(ValueError):
+        Settings.model_validate(sample | {"database_env": repo["token_env"]})
+    with pytest.raises(ValueError):
+        Settings.model_validate(
+            sample | {"identity": sample["identity"] | {"reviewer_acr": None}}
+        )
+
+
+def test_labels_follow_full_grant(local):
+    gw, tokens = local
+    principal = authenticate(tokens["release"])
+    sample = json.loads(Path("ops/agentgate/self-hosted.example.json").read_text())
+    sample["identity"]["grants"][1].update(
+        subject=principal.subject, client=principal.client, team=principal.team
+    )
+    gw.config = Settings.model_validate(sample)
+    gw.verifier = object()
+    assert gw.label(principal) == "release-pipeline"
+    for change in (
+        {"team": "foreign"},
+        {"environments": ("prod",)},
+        {"scope": "triage"},
+    ):
+        old = principal.model_copy(update=change)
+        assert gw.label(old) is None and not gw.active(old)
