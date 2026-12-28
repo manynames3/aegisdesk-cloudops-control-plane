@@ -5,12 +5,13 @@ import hmac
 import json
 import os
 import re
-import time
+import sqlite3
 from contextlib import asynccontextmanager
 
 import anyio
 import uvicorn
 from app.agentgate import telemetry
+from app.agentgate.admission import Admission, Busy
 from app.agentgate.core import Blocked, Gateway, authenticate, digest
 from app.agentgate.dispatch import TOOLS, dispatch, visible
 from mcp import types
@@ -25,7 +26,11 @@ from starlette.routing import Route
 
 def create_app():
     gateway = Gateway()
-    server = Server("agentgate", version="1.0.0")
+    server = Server("agentgate", version="2.0.0")
+    origin = gateway.config.origin
+    shared = gateway.config.profile != "demo"
+    hosts = [origin.split("://")[1]] if shared else ["127.0.0.1:*", "localhost:*"]
+    origins = [origin] if shared else ["http://127.0.0.1:*", "http://localhost:*"]
     manager = StreamableHTTPSessionManager(
         app=server,
         stateless=True,
@@ -33,8 +38,8 @@ def create_app():
         max_request_body_size=16384,
         security_settings=TransportSecuritySettings(
             enable_dns_rebinding_protection=True,
-            allowed_hosts=["127.0.0.1:*", "localhost:*"],
-            allowed_origins=["http://127.0.0.1:*", "http://localhost:*"],
+            allowed_hosts=hosts,
+            allowed_origins=origins,
         ),
     )
 
@@ -74,17 +79,20 @@ def create_app():
             )
 
     class Endpoint:
-        window = 0
-        count = 0
+        def __init__(self):
+            self.admission = Admission()
+            self.window = None
+            self.counts = {}
+
+        def over(self, bucket, limit):
+            window = int(self.admission.clock() // 60)
+            if window != self.window:
+                self.window = window
+                self.counts.clear()
+            self.counts[bucket] = self.counts.get(bucket, 0) + 1
+            return self.counts[bucket] > limit
 
         async def __call__(self, scope, receive, send):
-            window = int(time.monotonic() // 60)
-            if window != self.window:
-                self.window, self.count = window, 0
-            self.count += 1
-            if self.count > 600:
-                telemetry.rejected.add(1)
-                return await JSONResponse({"error": "busy"}, 429)(scope, receive, send)
             started = False
 
             async def respond(event):
@@ -100,10 +108,10 @@ def create_app():
                 async with asyncio.timeout(5):
                     await self.accept(scope, receive, respond)
             except ClientDisconnect:
-                telemetry.rejected.add(1)
+                telemetry.reject("disconnect")
                 return
             except TimeoutError:
-                telemetry.rejected.add(1)
+                telemetry.reject("timeout")
                 if started:
                     return
                 return await JSONResponse({"error": "timeout"}, 504)(
@@ -111,28 +119,64 @@ def create_app():
                 )
 
         async def accept(self, scope, receive, send):
-            headers = [v for k, v in scope["headers"] if k == b"authorization"]
-            try:
-                if len(headers) != 1 or not headers[0].startswith(b"Bearer "):
-                    raise Blocked()
-                scope["principal"] = authenticate(headers[0][7:].decode("ascii"))
-            except (Blocked, KeyError, OSError, ValueError, AttributeError):
-                telemetry.rejected.add(1)
-                return await JSONResponse(
-                    {"error": "unauthorized"},
-                    401,
-                    headers={"WWW-Authenticate": "Bearer"},
-                )(scope, receive, send)
             request = Request(scope, receive)
-            for key, pattern in [
-                ("host", r"(localhost|127[.]0[.]0[.]1):[0-9]{1,5}"),
-                ("origin", r"http://(localhost|127[.]0[.]0[.]1):[0-9]{1,5}"),
+            for key, pattern, acceptable in [
+                ("host", r"(localhost|127[.]0[.]0[.]1):[0-9]{1,5}", hosts),
+                ("origin", r"http://(localhost|127[.]0[.]0[.]1):[0-9]{1,5}", origins),
             ]:
                 values = request.headers.getlist(key)
-                if len(values) > 1 or (values and not re.fullmatch(pattern, values[0])):
+                if (
+                    (key == "host" and not values)
+                    or len(values) > 1
+                    or (
+                        values
+                        and (
+                            values[0] not in acceptable
+                            if shared
+                            else not re.fullmatch(pattern, values[0])
+                        )
+                    )
+                ):
+                    telemetry.reject("origin")
                     return await JSONResponse({"error": "forbidden"}, 403)(
                         scope, receive, send
                     )
+            headers = request.headers.getlist("authorization")
+            try:
+                if len(headers) != 1 or not headers[0].startswith("Bearer "):
+                    raise Blocked()
+                scope["principal"] = await self.admission.verify(
+                    headers[0][7:], gateway.verifier.verify if shared else authenticate
+                )
+            except Busy:
+                telemetry.reject("admission")
+                return await JSONResponse({"error": "busy"}, 429)(scope, receive, send)
+            except OSError:
+                telemetry.reject("identity_unavailable")
+                return await JSONResponse({"error": "identity_unavailable"}, 503)(
+                    scope, receive, send
+                )
+            except Blocked:
+                telemetry.reject("unauthorized")
+                if self.over("anonymous", 60):
+                    return await JSONResponse({"error": "busy"}, 429)(
+                        scope, receive, send
+                    )
+                challenge = (
+                    'Bearer resource_metadata="'
+                    + origin
+                    + '/.well-known/oauth-protected-resource/mcp"'
+                    if shared
+                    else "Bearer"
+                )
+                return await JSONResponse(
+                    {"error": "unauthorized"},
+                    401,
+                    headers={"WWW-Authenticate": challenge},
+                )(scope, receive, send)
+            if self.over("authorized", 600):
+                telemetry.reject("overload")
+                return await JSONResponse({"error": "busy"}, 429)(scope, receive, send)
             if request.method != "POST":
                 return await JSONResponse(
                     {"error": "post_required"}, 405, headers={"Allow": "POST"}
@@ -165,7 +209,13 @@ def create_app():
                     await anyio.to_thread.run_sync(
                         gateway.charge, scope["principal"], "discovery"
                     )
+            except (OSError, sqlite3.Error):
+                telemetry.reject("storage_unavailable")
+                return await JSONResponse({"error": "service_unavailable"}, 503)(
+                    scope, receive, send
+                )
             except Blocked:
+                telemetry.reject("quota")
                 return await JSONResponse({"error": "rate_limited"}, 429)(
                     scope, receive, send
                 )
@@ -187,10 +237,11 @@ def create_app():
 
     @asynccontextmanager
     async def lifespan(app):
-        if not gateway.ready():
-            raise RuntimeError("policy_probe_failed")
-        async with manager.run():
-            yield
+        with gateway.serving(gateway.config.pool_size):
+            if not await anyio.to_thread.run_sync(gateway.ready):
+                raise RuntimeError("policy_probe_failed")
+            async with manager.run():
+                yield
 
     async def metrics(request: Request):
         verifier = os.environ.get("AGENTGATE_METRICS_DIGEST")
@@ -212,10 +263,25 @@ def create_app():
             headers={"Cache-Control": "no-store"},
         )
 
-    return Starlette(
-        routes=[Route("/mcp", Endpoint()), Route("/metrics", metrics, methods=["GET"])],
-        lifespan=lifespan,
-    )
+    async def ready(request):
+        try:
+            ok = await anyio.to_thread.run_sync(gateway.ready)
+        except Exception:  # noqa: BLE001
+            ok = False
+        return JSONResponse(
+            {"ready": ok}, 200 if ok else 503, headers={"Cache-Control": "no-store"}
+        )
+
+    routes = [
+        Route("/mcp", Endpoint()),
+        Route("/metrics", metrics, methods=["GET"]),
+        Route("/readyz", ready),
+    ]
+    if shared:
+        from app.agentgate.console import standalone
+
+        return standalone(gateway, routes, lifespan)
+    return Starlette(routes=routes, lifespan=lifespan)
 
 
 if __name__ == "__main__":
@@ -223,7 +289,8 @@ if __name__ == "__main__":
     uvicorn.run(
         create_app(),
         limit_concurrency=32,
-        host="127.0.0.1",
+        host="0.0.0.0" if os.getenv("AGENTGATE_CONTAINER") == "1" else "127.0.0.1",
+        proxy_headers=False,
         port=int(os.getenv("AGENTGATE_PORT", "9187")),
         access_log=False,
     )

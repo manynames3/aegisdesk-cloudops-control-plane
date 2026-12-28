@@ -93,7 +93,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
-    expose_headers=["X-AegisDesk-Correlation-ID", "X-AegisDesk-Error-ID"],
+    expose_headers=["X-AegisDesk-Correlation-ID", "X-AegisDesk-Error-ID", "X-Next-Cursor"],
 )
 configure_observability(app, settings)
 

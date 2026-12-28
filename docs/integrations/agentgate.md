@@ -23,7 +23,7 @@ The operator controls the host, launcher, policy files and imports. Only the rev
 
 ## Run the fictional workspace
 
-Use macOS or Linux on Arm64 or x86-64 with Python 3.12, Node 22, npm, Bash and curl. Run from the repository root. First use downloads Python dependencies, the lockfile's frontend dependencies if absent, and a checksum-pinned OPA 1.16.1 binary. No AWS, model, GitHub or Terraform credentials are required.
+Use macOS or Linux on Arm64 or x86-64 with Python 3.12, Node 22, npm, Bash and curl. Run from the repository root. First use downloads Python dependencies, the lockfile's frontend dependencies if absent, and a checksum-pinned OPA 1.23.3 binary. No AWS, model, GitHub or Terraform credentials are required.
 
 ```sh
 npm run demo:agentgate

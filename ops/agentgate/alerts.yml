@@ -6,7 +6,7 @@ groups:
         for: 30s
         labels: {severity: critical}
         annotations:
-          summary: Check the listener, metrics credential, policy revision and SQLite availability.
+          summary: Check the listener, metrics credential, policy revision and database availability.
       - alert: AgentGateErrors
         expr: sum(increase(agentgate_calls_total{job="agentgate",outcome=~"service_unavailable|deadline_exceeded|authorization_expired"}[5m])) > 0
         labels: {severity: warning}
@@ -17,3 +17,8 @@ groups:
         labels: {severity: warning}
         annotations:
           summary: Check per-client and team call budgets.
+      - alert: AgentGateAuthenticationErrors
+        expr: sum(increase(agentgate_rejected_total{job="agentgate",outcome=~"identity_unavailable|unauthorized"}[5m])) >= 5
+        labels: {severity: warning}
+        annotations:
+          summary: Check the credential registry, token issuer and client configuration.

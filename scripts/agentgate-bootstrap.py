@@ -43,6 +43,7 @@ def ensure(base):
     requirements = [
         Path("services/api/requirements.txt"),
         Path("services/mcp-tools/requirements.txt"),
+        Path("services/mcp-tools/agentgate-requirements.txt"),
     ]
     revision = hashlib.sha256(
         b"\0".join(p.read_bytes() for p in requirements)
@@ -64,6 +65,8 @@ def ensure(base):
             requirements[0],
             "-r",
             requirements[1],
+            "-r",
+            requirements[2],
         )
         run(python, "-m", "pip", "check")
         if not valid_imports(python):
@@ -76,7 +79,7 @@ def valid_imports(python):
         run(
             python,
             "-c",
-            "import importlib.util as u; import sys; sys.exit(any(u.find_spec(m) is None for m in ('mcp','fastapi','opentelemetry','uvicorn','jwt','boto3','pytest')))",
+            "import importlib.util as u; import sys; sys.exit(any(u.find_spec(m) is None for m in ('mcp','fastapi','opentelemetry','uvicorn','jwt','boto3','pytest','psycopg','psycopg_pool')))",
         )
     except subprocess.CalledProcessError:
         return False

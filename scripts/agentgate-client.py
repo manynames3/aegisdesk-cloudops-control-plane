@@ -114,7 +114,7 @@ def launch(root, roles):
         ]
         env = {"PATH": "/usr/bin:/bin"}
     elif sys.platform == "linux":
-        image = "agentgate-sdk:1.0.0"
+        image = "agentgate-sdk:2.0.0"
         subprocess.run(
             [
                 "docker",
@@ -153,6 +153,14 @@ def launch(root, roles):
 
 
 def check_boundary(root):
+    if sys.platform == "linux" and (
+        os.getuid() == 0
+        or not os.statvfs("/").f_flag & os.ST_RDONLY
+        or Path("/var/run/docker.sock").exists()
+    ):
+        raise SystemExit(
+            "Expected an unprivileged read-only worker without a Docker socket"
+        )
     # Fail before reading the client token if a reviewer/server file is accessible.
     for path in [
         root / "reviewer.token",

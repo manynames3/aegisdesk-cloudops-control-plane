@@ -32,7 +32,7 @@ decision := {"decision": "allow", "reason": "human_review"} if {
 	eligible
 	input.scope == "reviewer"
 	input.role in {"manager", "admin"}
-	input.tool in {"review_queue", "approve", "reject", "simulate", "review_trace"}
+	input.tool in {"review_queue", "approve", "reject", "simulate", "withdraw", "review_trace"}
 }
 
 decision := {"decision": "allow", "reason": "audit_read"} if {
@@ -40,4 +40,10 @@ decision := {"decision": "allow", "reason": "audit_read"} if {
 	input.scope == "audit"
 	input.role in {"manager", "admin"}
 	input.tool == "audit_log_search"
+}
+
+decision := {"decision": "allow", "reason": "connector_read"} if {
+	eligible
+	input.scope == "triage"
+	input.tool in {"aws_alarm_summary", "k8s_workload_health", "k8s_incident_timeline", "github_pr_risk_summary"}
 }

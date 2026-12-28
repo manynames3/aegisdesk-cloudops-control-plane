@@ -1,0 +1,5 @@
+apiVersion: v2
+name: agentgate
+description: AgentGate MCP and reviewer console for an existing HTTPS ingress, PostgreSQL database and Keycloak realm
+version: 2.0.0
+appVersion: "2.0.0"

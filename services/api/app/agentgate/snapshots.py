@@ -102,7 +102,7 @@ def ingest(gateway, data, checksum, mapping):
     if review.completed_at > time.time():
         raise ValueError("invalid_clock")
     with gateway.connection() as db:
-        db.execute("BEGIN IMMEDIATE")
+        gateway.begin(db, team)
         try:
             previous = load_current(db, team, review.review_id)
         except Blocked:
@@ -172,7 +172,12 @@ def check(call, args):
         decision="incomplete"
         if review.unknown_resources and review.decision == "passed"
         else review.decision,
-        findings=review.findings[:80],
+        findings=sorted(
+            review.findings,
+            key=lambda f: ("critical", "high", "medium", "low", "info").index(
+                f.severity
+            ),
+        )[:80],
         truncated=len(review.findings) > 80,
     )
 

@@ -28,6 +28,10 @@ rejected = meter.create_counter(
 )
 
 
+def reject(outcome):
+    rejected.add(1, {"outcome": outcome})
+
+
 def setup(endpoint):
     # Never enable automatic payload/header capture or SDK error dumps.
     logging.getLogger("mcp").setLevel(logging.CRITICAL)

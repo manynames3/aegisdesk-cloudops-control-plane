@@ -1,14 +1,13 @@
 """Local reports only. No adapter, shell, apply or dispatch entry point."""
 
 import json
-import os
 import time
-from pathlib import Path
 from typing import Literal
 
 from pydantic import PositiveInt
 
 from .core import Blocked, Call, Contract, Identifier, Principal, digest
+from .database import field, placeholders
 from .snapshots import MAX_AGE, Review, Snapshot, load_current
 
 
@@ -26,7 +25,13 @@ class Receipt(Contract):
     request_id: str
     revision: int
     status: Literal[
-        "pending", "approved", "rejected", "expired", "invalidated", "simulated"
+        "pending",
+        "approved",
+        "rejected",
+        "expired",
+        "invalidated",
+        "simulated",
+        "withdrawn",
     ]
     expires: int
     simulation_only: Literal[True] = True
@@ -65,11 +70,20 @@ def require_release(gateway, p, review):
         raise Blocked("resource_unavailable")
 
 
+def active_sql(db):
+    policy = (
+        "payload::jsonb ->> 'policy'"
+        if hasattr(db, "conn")
+        else "json_extract(payload,'$.policy')"
+    )
+    return f"status IN ('pending','approved') AND expires>? AND {policy}=?"
+
+
 def create(call, args):
     p, gw = call.principal, call.gateway
     key = digest(json.dumps([p.team, p.subject, p.client, args.idempotency_key]))
     with gw.connection() as db:
-        db.execute("BEGIN IMMEDIATE")
+        gw.begin(db, p.team)
         review = load_current(db, p.team, args.review_id)
         require_release(gw, p, review)
         call.environment = review.environment
@@ -86,6 +100,12 @@ def create(call, args):
                 raise Blocked("idempotency_conflict")
             if bound.review.environment not in p.environments:
                 raise Blocked("resource_unavailable")
+            call.environment = bound.review.environment
+            call.check_deadline()
+            db.execute(
+                "INSERT INTO ag_retries VALUES(?,?,?,?)",
+                (p.team, bound.request_id, call.request_id, time.time()),
+            )
             call.record(db, "allowed", "duplicate")
             return bound.receipt(effective_status(row, bound, gw))
         if review.unknown_resources:
@@ -93,7 +113,21 @@ def create(call, args):
         if review.revision != args.expected_revision:
             raise Blocked("revision_changed")
         now = int(time.time())
-        expiry = min(now + 900, review.completed_at + MAX_AGE, p.expires)
+        counts = db.execute(
+            f"""SELECT
+            COUNT(CASE WHEN {field(db, "principal", "subject")}=? THEN 1 END) AS by_subject,
+            COUNT(CASE WHEN review_id=? THEN 1 END) AS by_review
+            FROM ag_requests WHERE team=? AND {active_sql(db)}""",
+            (p.subject, args.review_id, p.team, now, gw.revision),
+        ).fetchone()
+        if (
+            counts["by_subject"] >= gw.config.pending_per_subject
+            or counts["by_review"] >= gw.config.pending_per_review
+        ):
+            raise Blocked("too_many_pending")
+        expiry = min(
+            now + gw.config.simulation_ttl, review.completed_at + MAX_AGE, p.expires
+        )
         if expiry <= now:
             raise Blocked("stale_snapshot")
         bound = Binding(
@@ -169,6 +203,7 @@ def view(row, gw):
     return {
         **bound.receipt(effective_status(row, bound, gw)).model_dump(),
         "version": row["version"],
+        "requester_label": gw.label(bound.principal),
         "requester": digest(bound.principal.subject)[:16],
         "team": row["team"],
         "binding": row["binding"][:16],
@@ -181,9 +216,9 @@ def view(row, gw):
 
 def find(db, human, request_id):
     row = db.execute(
-        """SELECT * FROM ag_requests WHERE team=? AND id=?
-        AND json_extract(payload,'$.review.environment') IN (SELECT value FROM json_each(?))""",
-        (human.team, request_id, json.dumps(human.environments)),
+        f"""SELECT * FROM ag_requests WHERE team=? AND id=?
+        AND {field(db, "review", "environment")} IN ({placeholders(human.environments)})""",
+        (human.team, request_id, *human.environments),
     ).fetchone()
     if not row:
         raise Blocked("resource_unavailable")
@@ -192,12 +227,12 @@ def find(db, human, request_id):
 
 def transition(gw, human, request_id, version, action):
     with gw.connection() as db:
-        db.execute("BEGIN IMMEDIATE")
+        gw.begin(db, human.team)
         row = find(db, human, request_id)
         bound = Binding.model_validate_json(row["payload"])
         if human.subject == bound.principal.subject:
             raise Blocked("independent_reviewer_required")
-        expected = "approved" if action == "simulate" else "pending"
+        expected = "approved" if action in {"simulate", "withdraw"} else "pending"
         if row["version"] != version or effective_status(row, bound, gw) != expected:
             raise Blocked("state_changed")
         if (
@@ -208,13 +243,16 @@ def transition(gw, human, request_id, version, action):
             raise Blocked("revision_changed")
         if gw.authorize(human, action, bound.review.environment).decision != "allow":
             raise Blocked("review_forbidden")
-        grants = json.loads(Path(os.environ["AGENTGATE_REGISTRY"]).read_text())
-        if bound.principal.model_dump(mode="json") not in grants.values():
-            raise Blocked("requester_revoked")
-        require_release(gw, bound.principal, bound.review)
-        status = {"approve": "approved", "reject": "rejected", "simulate": "simulated"}[
-            action
-        ]
+        if action in {"approve", "simulate"}:
+            if not gw.active(bound.principal):
+                raise Blocked("requester_revoked")
+            require_release(gw, bound.principal, bound.review)
+        status = {
+            "approve": "approved",
+            "reject": "rejected",
+            "simulate": "simulated",
+            "withdraw": "withdrawn",
+        }[action]
         report = None
         if action == "simulate":
             report = json.dumps(
