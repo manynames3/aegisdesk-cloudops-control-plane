@@ -262,7 +262,7 @@ def verify():
         capabilities={},
         clientInfo={"name": "doctor", "version": "2"},
     )
-    assert hello["serverInfo"]["version"] == "2.0.0"
+    assert hello["serverInfo"]["version"] == "2.1.0"
     assert {t["name"] for t in rpc(audit, "tools/list")["tools"]} == {
         "audit_log_search"
     }
@@ -322,6 +322,30 @@ def verify():
     )
 
 
+def start_stack():
+    # Copy via the Docker API so no host directory sharing is required.
+    os.umask(0o077)
+    folder = home / "import"
+    folder.mkdir(exist_ok=True)
+    folder.chmod(0o755)
+    realm = folder / "agentgate-realm.json"
+    realm.write_bytes((home / "realm.json").read_bytes())
+    realm.chmod(0o644)
+    config = json.loads((home / "config.json").read_text())
+    if config.get("profile") != "sandbox":
+        raise SystemExit("Only sandbox profiles can use local Compose")
+    (home / "config.env").write_text(
+        "AGENTGATE_CONFIG_JSON='" + json.dumps(config) + "'\n"
+    )
+    compose("create", "--force-recreate", "keycloak")
+    compose("cp", str(folder), "keycloak:/opt/keycloak/data/")
+    compose("up", "-d", "db", "keycloak", "fixtures")
+    wait(issuer + "/.well-known/openid-configuration")
+    compose("up", "-d", "gateway")
+    wait(origin + "/readyz")
+    compose("exec", "-T", "gateway", "python", "-m", "app.agentgate.ops", "seed")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -375,27 +399,7 @@ def main():
         )
         if action == "build":
             return
-        # Copy via the Docker API so no host directory sharing is required.
-        os.umask(0o077)
-        folder = home / "import"
-        folder.mkdir(exist_ok=True)
-        folder.chmod(0o755)
-        realm = folder / "agentgate-realm.json"
-        realm.write_bytes((home / "realm.json").read_bytes())
-        realm.chmod(0o644)
-        config = json.loads((home / "config.json").read_text())
-        if config.get("profile") != "sandbox":
-            raise SystemExit("Only sandbox profiles can use local Compose")
-        (home / "config.env").write_text(
-            "AGENTGATE_CONFIG_JSON='" + json.dumps(config) + "'\n"
-        )
-        compose("create", "--force-recreate", "keycloak")
-        compose("cp", str(folder), "keycloak:/opt/keycloak/data/")
-        compose("up", "-d", "db", "keycloak", "fixtures")
-        wait(issuer + "/.well-known/openid-configuration")
-        compose("up", "-d", "gateway")
-        wait(origin + "/readyz")
-        compose("exec", "-T", "gateway", "python", "-m", "app.agentgate.ops", "seed")
+        start_stack()
         print(
             "Review at",
             origin + "/gateway",

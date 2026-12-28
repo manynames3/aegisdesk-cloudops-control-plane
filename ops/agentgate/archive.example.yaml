@@ -1,0 +1,50 @@
+# Run in a separate operator namespace with tightly scoped Secret, PVC and log access.
+# Forward stdout receipts to an independent, retained log before pruning the database.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: agentgate-archive
+spec:
+  schedule: "10 * * * *"
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      activeDeadlineSeconds: 1200
+      template:
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            fsGroup: 65532
+            seccompProfile: {type: RuntimeDefault}
+          containers:
+            - name: snapshot
+              image: registry.example.test/agentgate:2.1.0
+              securityContext:
+                readOnlyRootFilesystem: true
+                allowPrivilegeEscalation: false
+                capabilities: {drop: [ALL]}
+              envFrom:
+                - secretRef: {name: agentgate-archive-reader}
+              command:
+                - sh
+                - -ec
+                - |
+                  file="/archive/$(date -u +%Y%m%dT%H%M%SZ)-$HOSTNAME.jsonl"
+                  receipt=$(python -m app.agentgate.archive export "$file" --key-file /sign/key)
+                  python -m app.agentgate.archive verify "$file" --key-file /sign/key --receipt "$receipt"
+                  printf '%s %s\n' "$file" "$receipt"
+              volumeMounts:
+                - {name: archive, mountPath: /archive}
+                - {name: key, mountPath: /sign, readOnly: true}
+                - {name: trust, mountPath: /var/run/agentgate/trust, readOnly: true}
+          volumes:
+            - name: archive
+              persistentVolumeClaim: {claimName: agentgate-archive}
+            - name: key
+              secret: {secretName: agentgate-archive-key, defaultMode: 0440}
+            - name: trust
+              configMap: {name: agentgate-trust}

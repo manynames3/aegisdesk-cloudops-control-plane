@@ -10,6 +10,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import PositiveInt, TypeAdapter
 
+from .agentgate import access, telemetry
 from .agentgate.admission import Admission, Busy
 from .agentgate.audit import Search, health, search
 from .agentgate.core import Blocked, Call, Contract, Environment, Gateway, Identifier
@@ -43,13 +44,25 @@ def review_router(gateway=None):
             raise HTTPException(401, "missing_bearer_token")
         try:
             return await admission.verify(
-                values[0][7:], partial(gw.verifier.verify, reviewer=True)
+                values[0][7:],
+                partial(
+                    access.verify,
+                    gw,
+                    request.client.host if request.client else "",
+                    reviewer=True,
+                ),
             )
         except Busy:
+            telemetry.reject("admission")
             raise HTTPException(429, "rate_limited") from None
         except Blocked:
+            telemetry.reject("unauthorized")
             raise HTTPException(401, "invalid_token") from None
+        except access.AccessUnavailable:
+            telemetry.reject("storage_unavailable")
+            raise HTTPException(503, "service_unavailable") from None
         except OSError:
+            telemetry.reject("identity_unavailable")
             raise HTTPException(503, "identity_unavailable") from None
 
     def local_human(actor: Annotated[Actor, Depends(require_manager_or_admin)]):
@@ -81,6 +94,7 @@ def review_router(gateway=None):
         except Blocked as exc:
             code = str(exc)
             if code == "rate_limited":
+                telemetry.reject("quota")
                 raise HTTPException(429, "rate_limited") from None
             status = (
                 404

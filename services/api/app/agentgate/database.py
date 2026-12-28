@@ -36,6 +36,15 @@ CREATE TABLE IF NOT EXISTS ag_incidents (
 """
 
 
+V3 = """
+CREATE TABLE IF NOT EXISTS ag_access (
+    team TEXT NOT NULL, subject TEXT NOT NULL, suspended BOOLEAN NOT NULL,
+    cutoff BIGINT NOT NULL, PRIMARY KEY(team,subject));
+CREATE INDEX IF NOT EXISTS ag_window ON ag_budget("window");
+CREATE INDEX IF NOT EXISTS ag_event_order ON ag_events(at,id);
+"""
+
+
 class Postgres:
     def __init__(self, conn):
         self.conn = conn
@@ -49,6 +58,7 @@ class Postgres:
         # A rejected operation is not a safe test inside a live transaction.
         return self.execute("""
             WITH expected(rel, ins, upd, del) AS (VALUES
+                ('ag_access',    false, false, false),
                 ('ag_schema',    false, false, false),
                 ('ag_reviews',   false, false, false),
                 ('ag_incidents', false, false, false),
@@ -97,7 +107,7 @@ class Database:
                 applied = {
                     r["version"] for r in db.execute("SELECT version FROM ag_schema")
                 }
-                if applied != {1, 2}:
+                if applied != {1, 2, 3}:
                     raise RuntimeError("run_schema_migration")
                 return
             if self.dsn:
@@ -110,9 +120,9 @@ class Database:
             applied = {
                 r["version"] for r in db.execute("SELECT version FROM ag_schema")
             }
-            if applied - {1, 2}:
+            if applied - {1, 2, 3}:
                 raise RuntimeError("newer_gateway_schema")
-            for version, script in enumerate((SCHEMA, V2), 1):
+            for version, script in enumerate((SCHEMA, V2, V3), 1):
                 if version not in applied:
                     for statement in script.split(";"):
                         if statement.strip():
@@ -200,6 +210,7 @@ class Database:
             if check_runtime_role:
                 return isinstance(db, Postgres) and db.runtime_permissions()
             for table in (
+                "ag_access",
                 "ag_reviews",
                 "ag_requests",
                 "ag_events",
@@ -220,3 +231,15 @@ def field(db, section, name):
 
 def placeholders(values):
     return ",".join("?" for _ in values)
+
+
+def take_budget(db, key, window, limit):
+    return (
+        db.execute(
+            """INSERT INTO ag_budget VALUES(?,?,1)
+           ON CONFLICT(bucket,"window") DO UPDATE SET used=ag_budget.used+1
+           WHERE ag_budget.used < ?""",
+            (key, window, limit),
+        ).rowcount
+        == 1
+    )

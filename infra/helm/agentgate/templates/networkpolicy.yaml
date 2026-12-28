@@ -1,0 +1,23 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/instance: {{ .Release.Name }}}
+  policyTypes: [Ingress, Egress]
+  {{- with .Values.network.ingressPeers }}
+  ingress:
+    - from:
+        {{- toYaml . | nindent 8 }}
+      ports: [{protocol: TCP, port: 9187}]
+  {{- end }}
+  {{- with .Values.network.egress }}
+  egress:
+    {{- range . }}
+    - to:
+        {{- required "Supply explicit egress peers" .to | toYaml | nindent 8 }}
+      ports:
+        {{- required "Supply explicit egress ports" .ports | toYaml | nindent 8 }}
+    {{- end }}
+  {{- end }}

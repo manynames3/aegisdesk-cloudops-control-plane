@@ -9,3 +9,7 @@ resources:
 workloadServiceAccount: ""
 # Existing ConfigMap with a ca.crt PEM bundle.
 trustConfigMap: ""
+# Default deny. Add only approved NetworkPolicyPeer entries and destination ports.
+network:
+  ingressPeers: []
+  egress: []

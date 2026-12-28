@@ -227,7 +227,7 @@ jobs:
 
   agentgate-shared:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 35
     permissions:
       contents: read
     steps:
@@ -268,6 +268,8 @@ jobs:
           chmod +x kind
           export PATH="$PWD:$PATH"
           bash scripts/test-agentgate-kind.sh
+      - name: Verify automatic failover after loss of the PostgreSQL primary worker
+        run: PATH="$PWD:$PATH" AGENTGATE_HA=1 bash scripts/test-agentgate-kind.sh
 
   infra:
     runs-on: ubuntu-latest

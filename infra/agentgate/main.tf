@@ -35,6 +35,16 @@ variable "workload_service_account" {
   default = ""
 }
 
+variable "network_policy_yaml" {
+  description = "YAML object with ingressPeers and egress lists. Defaults to deny all."
+  type        = string
+  default     = "{ingressPeers: [], egress: []}"
+  validation {
+    condition     = can(yamldecode(var.network_policy_yaml).ingressPeers) && can(yamldecode(var.network_policy_yaml).egress)
+    error_message = "Set ingressPeers and egress explicitly."
+  }
+}
+
 resource "helm_release" "agentgate" {
   name             = "agentgate"
   namespace        = var.namespace
@@ -43,6 +53,7 @@ resource "helm_release" "agentgate" {
   create_namespace = false
   values = [yamlencode({
     image                  = var.image
+    network                = yamldecode(var.network_policy_yaml)
     existingSecret         = var.existing_secret
     origin                 = var.origin
     trustConfigMap         = var.trust_config_map

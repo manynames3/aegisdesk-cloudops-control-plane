@@ -1,0 +1,25 @@
+# Optional. Requires CloudNativePG, a default StorageClass, and three schedulable zones.
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: gate-db
+spec:
+  instances: 3
+  imageName: ghcr.io/cloudnative-pg/postgresql:17.10-system-trixie@sha256:74f29d3343f8db89135b33b0b4c55641c415b96d08605034a6d0c2782f929146
+  affinity:
+    enablePodAntiAffinity: true
+    topologyKey: topology.kubernetes.io/zone
+    podAntiAffinityType: required
+  postgresql:
+    synchronous:
+      method: any
+      number: 1
+      dataDurability: required
+      failoverQuorum: true
+      nodeFailureDomainKeys: [topology.kubernetes.io/zone]
+  bootstrap:
+    initdb:
+      database: agentgate
+      owner: owner_ag
+  storage:
+    size: 10Gi

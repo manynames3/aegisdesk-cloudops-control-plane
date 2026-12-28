@@ -25,10 +25,19 @@ python3 evals/agentgate/reviewer_mfa.py
 ./agentgate verify
 sandbox_compose exec -T gateway python - < evals/agentgate/postgres.py
 node apps/web/tests/agentgate-v2.cjs "$AGENTGATE_HOME"
+sandbox_compose exec -T gateway python - < evals/agentgate/revoke.py
+python3 evals/agentgate/rotate.py
 sandbox_compose exec -T db createdb -U agentgate restored
 sandbox_compose exec -T db pg_dump -U agentgate -Fc agentgate |
   sandbox_compose exec -T db pg_restore --exit-on-error -U agentgate -d restored
 test "$(sandbox_compose exec -T db psql -U agentgate -d restored -Atc "SELECT count(*) FROM ag_requests WHERE status='simulated'")" = 2
+# Compare exact event IDs, access cutoffs and single-use reports after restore.
+for query in 'SELECT * FROM ag_events ORDER BY id' 'SELECT * FROM ag_access ORDER BY team,subject' 'SELECT * FROM ag_requests ORDER BY id'; do
+  original=$(sandbox_compose exec -T db psql -X -v ON_ERROR_STOP=1 -U agentgate -d agentgate -Atc "$query")
+  restored=$(sandbox_compose exec -T db psql -X -v ON_ERROR_STOP=1 -U agentgate -d restored -Atc "$query")
+  test -n "$original" && test "$original" = "$restored" || exit 1
+done
+echo "Restored audit, emergency access and approval rows match exactly"
 ./agentgate prune
 sandbox_compose stop db
 test "$(curl --silent -o /dev/null -w '%{http_code}' http://127.0.0.1:9187/readyz)" = 503
@@ -46,7 +55,23 @@ except HTTPError as e:
     assert e.code==503 and e.read()==b'{"error":"service_unavailable"}'
 else:
     raise AssertionError("Discovery succeeded without storage")
-result=rpc(access,"tools/call",name="k8s_workload_health",arguments={"source":"kubernetes"})
-assert result["isError"] and result["content"][0]["text"]=="service_unavailable"
+try:
+    rpc(access,"tools/call",name="k8s_workload_health",arguments={"source":"kubernetes"})
+except HTTPError as e:
+    assert e.code==503 and e.read()==b'{"error":"service_unavailable"}'
+else:
+    raise AssertionError("Invocation succeeded without storage")
 print("Discovery and invocation failed closed during database outage")
+PYTHON
+
+sandbox_compose start db
+python3 - <<'PYTHON'
+import runpy
+import time
+sandbox=runpy.run_path("agentgate")
+start=time.monotonic()
+sandbox["wait"](sandbox["origin"]+"/readyz")
+assert sandbox["rpc"](sandbox["token"]("triage"),"tools/list")["tools"]
+assert time.monotonic()-start < 60
+print("Post-outage pooled access recovered")
 PYTHON

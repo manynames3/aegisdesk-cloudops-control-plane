@@ -123,6 +123,8 @@ class Settings(Strict):
     database_env: Secret | None = None
     identity: Identity | None = None
     sources: dict[Name, Source] = Field(default_factory=dict)
+    http_per_minute: int = Field(default=1200, ge=1, le=100000)
+    peer_per_minute: int = Field(default=600, ge=1, le=100000)
     pool_size: int = Field(default=8, ge=1, le=32)
     retention_days: int = Field(default=90, ge=1, le=3650)
     pending_per_subject: int = Field(default=10, ge=1, le=100)

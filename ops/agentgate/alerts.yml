@@ -22,3 +22,13 @@ groups:
         labels: {severity: warning}
         annotations:
           summary: Check the credential registry, token issuer and client configuration.
+      - alert: AgentGateAdmissionPressure
+        expr: sum(increase(agentgate_rejected_total{job="agentgate",outcome=~"admission|overload|quota"}[5m])) >= 3
+        labels: {severity: warning}
+        annotations:
+          summary: Check shared authentication budgets, ingress rates and listener capacity.
+      - alert: AgentGateRequestFailures
+        expr: sum(increase(agentgate_rejected_total{job="agentgate",outcome=~"storage_unavailable|timeout"}[5m])) > 0
+        labels: {severity: warning}
+        annotations:
+          summary: Inspect PostgreSQL availability, pool pressure and request deadlines.

@@ -92,7 +92,7 @@ async def client(url, token, check):
         streamable_http_client(url, http_client=http) as (read, write, _),
         ClientSession(read, write) as session,
     ):
-        assert (await session.initialize()).serverInfo.version == "2.0.0"
+        assert (await session.initialize()).serverInfo.version == "2.1.0"
         await check(session)
 
 
