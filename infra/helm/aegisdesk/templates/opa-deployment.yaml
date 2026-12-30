@@ -17,7 +17,9 @@ spec:
         {{- include "aegisdesk.labels" . | nindent 8 }}
         app.kubernetes.io/component: opa
     spec:
+      automountServiceAccountToken: false
       securityContext:
+        seccompProfile: {type: RuntimeDefault}
         runAsNonRoot: true
         runAsUser: 1000
         runAsGroup: 1000

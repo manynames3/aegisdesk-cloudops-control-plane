@@ -22,7 +22,9 @@ spec:
         {{- include "aegisdesk.labels" . | nindent 8 }}
         app.kubernetes.io/component: api
     spec:
+      automountServiceAccountToken: false
       securityContext:
+        seccompProfile: {type: RuntimeDefault}
         runAsNonRoot: true
         runAsUser: 1000
         runAsGroup: 1000
@@ -35,6 +37,8 @@ spec:
             - name: http
               containerPort: 8000
           env:
+            - name: AWS_EC2_METADATA_DISABLED
+              value: "true"
             - name: AEGISDESK_AUTH_SECRET
               valueFrom:
                 secretKeyRef:

@@ -1,14 +1,6 @@
-# AegisDesk Kubernetes Evaluation (Helm + Kind)
+# Kubernetes evaluation
 
-**Scope: reproducible local cluster work sample. Not a hosted Kubernetes deployment or production HA claim.**
-
-The [Helm chart](aegisdesk/) deploys the existing **FastAPI API and OPA policy engine** as two Kubernetes deployments behind internal ClusterIP services. It deliberately does *not* replace the existing production-style serverless AWS Terraform deployment. Next.js, Jaeger, and MCP service remain outside this first Kubernetes slice.
-
-## Why these services
-
-The product already runs as API + OPA in Compose; the API depends on live OPA policy decisions. The Helm deployment reuses that real integration instead of creating a synthetic hello-world app.
-
-This exercise demonstrates Kubernetes deployment mechanics, startup/readiness/liveness probes, ConfigMap policy injection, secret references, resource requests/limits, non-root security contexts, a SQLite PersistentVolumeClaim, rollout checks, and Helm reconciliation.
+For **AgentGate MCP 2.1**, use the [shared gateway chart](agentgate/) and [deployment checklist](../../docs/releases/agentgate-v2.1.0.md). The separate [AegisDesk chart](aegisdesk/) below runs the FastAPI incident API and Open Policy Agent in disposable kind with a single SQLite volume. Keep this evaluation cluster private. It enables demonstration identities.
 
 ## Local prerequisites
 
@@ -24,13 +16,15 @@ No AWS account, Bedrock API credits or hosted Kubernetes cluster is required.
 From the repository root:
 
 ~~~sh
-kind create cluster --name aegisdesk-lab
+work=$(mktemp -d)
+export KUBECONFIG="$work/config"
+kind create cluster --name aegisdesk-lab --kubeconfig "$KUBECONFIG"
 
 docker build -t aegisdesk-api:kind services/api
 kind load docker-image aegisdesk-api:kind --name aegisdesk-lab
 
 kubectl create secret generic aegisdesk-auth \
-  --from-literal=AEGISDESK_AUTH_SECRET=replace-with-unique-local-evaluation-secret
+  --from-literal=AEGISDESK_AUTH_SECRET="$(openssl rand -hex 32)"
 kubectl create configmap aegisdesk-policies --from-file=policies/
 
 helm lint infra/helm/aegisdesk
@@ -52,7 +46,7 @@ For this local test the Secret is intentionally created out of band; **do not co
 kubectl port-forward service/aegisdesk-api 18000:8000
 ~~~
 
-In another terminal:
+In another terminal, export the same temporary KUBECONFIG path before running kubectl.
 
 ~~~sh
 curl -fsS http://localhost:18000/health/live
@@ -85,8 +79,9 @@ kubectl rollout status deployment/aegisdesk-api
 helm uninstall aegisdesk
 kubectl delete secret aegisdesk-auth
 kubectl delete configmap aegisdesk-policies
-kubectl delete pvc aegisdesk-api-data
+kubectl delete pvc aegisdesk-api-data --ignore-not-found
 kind delete cluster --name aegisdesk-lab
+unset KUBECONFIG
 ~~~
 
 The rollback command requires a previous revision to exist and be available; run a successful upgrade first if demonstrating rollback. **PVC data may persist after Helm uninstall**, so the explicit PVC delete is intended for this disposable lab only.
@@ -96,5 +91,3 @@ The rollback command requires a previous revision to exist and be available; run
 - [Kubernetes Local Evidence workflow](https://github.com/manynames3/aegisdesk-cloudops-control-plane/actions/workflows/kubernetes-evidence.yml) executes chart validation, a Docker image build, ephemeral Kind cluster deployment, live OPA-backed readiness, PVC binding and Helm upgrade.
 - [Evidence ledger](../../docs/evidence/kubernetes-local.md) tracks which checks were actually verified and what remains unproven.
 - The existing [Compose path](../../compose.yaml) remains supported and independent.
-
-**Resume-safe wording after passing Kind CI and independently reviewing the logs:** Built and verified a Helm chart for a containerized FastAPI + OPA policy service in a disposable Kind Kubernetes cluster, including health probes, resource policies, non-root workloads, PVC and automated deployment smoke tests.

@@ -16,11 +16,11 @@
 | PVC binding and Helm reconciliation | Same workflow | Evaluation storage is bound and Helm upgrade completes |
 | Runbook and limits | [Helm operator guide](../../infra/helm/README.md) | Clear reproduction, rollback, teardown and known limitations |
 
-## CI artifact location
+## Original CI runs
 
 [**GitHub Actions: Kubernetes Local Evidence**](https://github.com/manynames3/aegisdesk-cloudops-control-plane/actions/workflows/kubernetes-evidence.yml)
 
-To review: select the commit and verify the steps that check Kind deployment, readiness, SQLite PVC Bound state and second Helm upgrade. Record the exact successful run URL and commit SHA in this ledger after confirming actual status. Failing/skipped checks do not count.
+The current workflow also takes OPA offline, checks that readiness returns HTTP 503 while liveness stays healthy, and verifies recovery. The historical runs below predate that drill.
 
 | Date | Commit SHA | Run URL | Result | Notes |
 | --- | --- | --- | --- | --- |
@@ -47,9 +47,3 @@ To review: select the commit and verify the steps that check Kind deployment, re
 - The API currently uses a single SQLite PVC. Scaling the pod count is rejected, not supported.
 - Autoscaling, full TLS/Ingress, supply-chain attestations, network isolation, multizone availability and backup/restore testing remain outstanding.
 - Local Kind smoke tests do not substitute for sustained load, chaos/recovery testing, or operational experience.
-
-## Resume boundary
-
-After the real Kind workflow completes successfully: Docker, Kubernetes fundamentals, Helm, deployments/services, health probes, ConfigMaps, secrets references, PVCs, rollout validation and CI smoke testing can be described as a **hands-on work sample**.
-
-Do **not** equate local Kind with production EKS or senior Kubernetes administration. Advanced claims would require multi-replica-safe architecture, production-like networking, observability, an incident/recovery exercise and audited rollout history.
