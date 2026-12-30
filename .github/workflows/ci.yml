@@ -192,7 +192,7 @@ jobs:
         env:
           AGENTGATE_INTEGRATION: tmp/terragate-eval/risk.json
         run: npm run evals:agentgate
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2 (Node 24)
         if: always()
         with:
           name: agentgate-controls
@@ -249,7 +249,7 @@ jobs:
           tar -xzf trivy.tar.gz trivy
           ./trivy image --image-src docker --scanners vuln --severity HIGH,CRITICAL --exit-code 1 agentgate-local:2
           ./trivy image --image-src docker --format cyclonedx --output agentgate.cdx.json agentgate-local:2
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2 (Node 24)
         with:
           name: agentgate-sbom
           path: agentgate.cdx.json

@@ -135,7 +135,7 @@ test -e .env || cp .env.example .env
 docker compose up --build
 ```
 
-Open [AegisDesk](http://localhost:3000), [API docs](http://localhost:8000/docs) or [Jaeger](http://localhost:16686). Stop the workspace with `docker compose down`.
+Open [AegisDesk](http://localhost:3000), [API docs](http://localhost:8000/docs) or [Jaeger](http://localhost:16686). Stop the workspace with `docker compose down`. For a Kubernetes evaluation, [run the API and OPA in kind](infra/helm/README.md) or [inspect the rollout evidence](docs/evidence/kubernetes-local.md).
 
 ---
 
