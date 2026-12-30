@@ -7,7 +7,7 @@ from typing import Annotated, Literal
 from uuid import uuid4
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
 
 from . import tools
@@ -33,7 +33,7 @@ class CaseInput(BaseModel):
     service: str = Field(min_length=1, max_length=100)
     resource: str = Field(min_length=1, max_length=300)
     environment: str = Field(min_length=1, max_length=80)
-    evidence_filter: str = Field(default="", max_length=80)
+    evidence_filter: str = Field(default="", max_length=80, pattern=r"^([A-Za-z0-9][A-Za-z0-9_.:#-]*)?$")
 
 
 class VersionInput(BaseModel):
@@ -77,14 +77,7 @@ def incident_router(store, policy_engine) -> APIRouter:
         return decision
 
     def load(incident_id: str, actor: Actor, version: int | None = None) -> dict:
-        case = next(
-            (
-                case
-                for case in store.list_cases(actor.team)
-                if case["incident_id"] == incident_id
-            ),
-            None,
-        )
+        case = store.get_case(actor.team, incident_id)
         if case is None:
             raise HTTPException(404, "incident_not_found_in_team")
         if version is not None and case["version"] != version:
@@ -130,13 +123,20 @@ def incident_router(store, policy_engine) -> APIRouter:
             raise HTTPException(409, "approval_expired_propose_new_action")
 
     @router.get("")
-    def list_incidents(actor: ActorDependency):
-        cases = store.list_cases(actor.team)
-        return {
-            "incidents": sorted(
-                cases, key=lambda case: case["updated_at"], reverse=True
-            )
-        }
+    def list_incidents(
+        actor: ActorDependency,
+        cursor: Annotated[str, Query(pattern=r"^(INC-[A-Za-z0-9-]{1,64})?$")] = "",
+    ):
+        cases, next_cursor = store.case_page(actor.team, cursor)
+        summaries = []
+        for case in cases:
+            summary = {key: case[key] for key in (
+                "incident_id", "title", "owner", "severity", "status", "service",
+                "resource", "environment", "updated_at", "runbooks",
+            )}
+            summary["actions"] = [{"state": action["state"]} for action in case["actions"]]
+            summaries.append(summary)
+        return {"incidents": summaries, "next_cursor": next_cursor}
 
     @router.post("", status_code=201)
     def create_case(body: CaseInput, actor: ActorDependency):
@@ -299,6 +299,7 @@ def incident_router(store, policy_engine) -> APIRouter:
         provenance = {
             "operation": "ticket.create",
             "target": target,
+            "issue_type": settings.jira_issue_type,
             "arguments": arguments,
             "requester": actor.model_dump(mode="json"),
             "action_version": 1,
@@ -414,11 +415,14 @@ def incident_router(store, policy_engine) -> APIRouter:
             or action["approval"]["fingerprint"] != action["fingerprint"]
         ):
             raise HTTPException(409, "exact_action_approval_required")
+        if not action.get("issue_type"):
+            raise HTTPException(409, "ticket_type_missing_new_approval_required")
         provenance = {
             key: action[key]
             for key in (
                 "operation",
                 "target",
+                "issue_type",
                 "arguments",
                 "requester",
                 "action_version",
@@ -438,6 +442,7 @@ def incident_router(store, policy_engine) -> APIRouter:
         settings = get_settings()
         if (
             settings.ticket_adapter != "jira"
+            or action["issue_type"] != settings.jira_issue_type
             or action["target"]
             != f"{(settings.jira_base_url or '').rstrip('/')}/{settings.jira_project_key}"
         ):

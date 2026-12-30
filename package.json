@@ -3,6 +3,9 @@
   "private": true,
   "version": "0.1.0",
   "scripts": {
+    "demo:agentgate": "bash scripts/agentgate.sh demo",
+    "smoke:agentgate": "bash scripts/agentgate.sh smoke",
+    "evals:agentgate": "bash scripts/agentgate.sh evals",
     "dev:web": "npm --prefix apps/web run dev",
     "build:web": "npm --prefix apps/web run build",
     "dev:api": "cd services/api && .venv/bin/uvicorn app.main:app --reload --port 8000",

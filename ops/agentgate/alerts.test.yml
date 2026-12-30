@@ -1,0 +1,70 @@
+rule_files: [alerts.yml]
+evaluation_interval: 15s
+tests:
+  - interval: 15s
+    input_series:
+      - series: 'up{job="agentgate"}'
+        values: '1 0 0 0'
+      - series: 'agentgate_calls_total{job="agentgate",outcome="rate_limited"}'
+        values: '0 1 2 3'
+      - series: 'agentgate_calls_total{job="agentgate",outcome="service_unavailable"}'
+        values: '0 0 0 1'
+    alert_rule_test:
+      - eval_time: 30s
+        alertname: AgentGateUnavailable
+        exp_alerts: []
+      - eval_time: 45s
+        alertname: AgentGateUnavailable
+        exp_alerts:
+          - exp_labels: {job: agentgate, severity: critical}
+            exp_annotations:
+              summary: Check the listener, metrics credential, policy revision and database availability.
+      - eval_time: 45s
+        alertname: AgentGateErrors
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: AgentGate could not process a request. Inspect the correlated audit events.
+      - eval_time: 45s
+        alertname: AgentGateThrottling
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: Check per-client and team call budgets.
+  - interval: 15s
+    input_series:
+      - series: 'agentgate_rejected_total{job="agentgate",outcome="unauthorized"}'
+        values: '0 1 2 6'
+    alert_rule_test:
+      - eval_time: 45s
+        alertname: AgentGateAuthenticationErrors
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: Check the credential registry, token issuer and client configuration.
+  - interval: 15s
+    input_series:
+      - series: 'agentgate_rejected_total{job="agentgate",outcome="admission"}'
+        values: '0 1 1 1'
+      - series: 'agentgate_rejected_total{job="agentgate",outcome="overload"}'
+        values: '0 0 1 1'
+      - series: 'agentgate_rejected_total{job="agentgate",outcome="quota"}'
+        values: '0 0 0 1'
+      - series: 'agentgate_rejected_total{job="agentgate",outcome="storage_unavailable"}'
+        values: '0 0 0 1'
+    alert_rule_test:
+      - eval_time: 30s
+        alertname: AgentGateAdmissionPressure
+        exp_alerts: []
+      - eval_time: 45s
+        alertname: AgentGateAdmissionPressure
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: Check shared authentication budgets, ingress rates and listener capacity.
+      - eval_time: 45s
+        alertname: AgentGateRequestFailures
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: Inspect PostgreSQL availability, pool pressure and request deadlines.

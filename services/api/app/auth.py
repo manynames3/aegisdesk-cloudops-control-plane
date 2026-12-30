@@ -1,20 +1,18 @@
 from __future__ import annotations
 
-import base64
-import hashlib
-import hmac
 import json
 from datetime import UTC, datetime, timedelta
+from functools import lru_cache
 from typing import Annotated
 
 import httpx
+import jwt
+from cryptography.hazmat.primitives.serialization import load_pem_public_key
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from cryptography.hazmat.primitives.serialization import load_pem_public_key
-import jwt
 from jwt import PyJWKClient
 from jwt.algorithms import RSAAlgorithm
-from jwt.exceptions import InvalidTokenError
+from jwt.exceptions import InvalidTokenError, PyJWTError
 from pydantic import ValidationError
 
 from .models import Actor, Role
@@ -25,20 +23,6 @@ security = HTTPBearer(auto_error=False)
 
 class AuthError(Exception):
     pass
-
-
-def _b64url_encode(raw: bytes) -> str:
-    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
-
-
-def _b64url_decode(value: str) -> bytes:
-    padding = "=" * (-len(value) % 4)
-    return base64.urlsafe_b64decode(f"{value}{padding}")
-
-
-def _sign(message: str, secret: str) -> str:
-    signature = hmac.new(secret.encode("utf-8"), message.encode("ascii"), hashlib.sha256).digest()
-    return _b64url_encode(signature)
 
 
 def create_persona_token(actor: Actor, expires_in_seconds: int = 3600) -> str:
@@ -65,11 +49,9 @@ def create_persona_token(actor: Actor, expires_in_seconds: int = 3600) -> str:
             headers={"kid": settings.jwks_key_id, "typ": "JWT"},
         )
 
-    header = {"alg": "HS256", "typ": "JWT"}
-    encoded_header = _b64url_encode(json.dumps(header, separators=(",", ":")).encode("utf-8"))
-    encoded_payload = _b64url_encode(json.dumps(payload, separators=(",", ":")).encode("utf-8"))
-    signing_input = f"{encoded_header}.{encoded_payload}"
-    return f"{signing_input}.{_sign(signing_input, settings.auth_secret)}"
+    if settings.auth_mode != "hmac":
+        raise AuthError("local_signing_disabled")
+    return jwt.encode(payload, settings.auth_secret, algorithm="HS256")
 
 
 def decode_token(token: str) -> Actor:
@@ -81,27 +63,12 @@ def decode_token(token: str) -> Actor:
         return _decode_jwks_token(token)
 
     try:
-        encoded_header, encoded_payload, signature = token.split(".", maxsplit=2)
-    except ValueError as exc:
-        raise AuthError("malformed_token") from exc
-
-    signing_input = f"{encoded_header}.{encoded_payload}"
-    expected = _sign(signing_input, settings.auth_secret)
-    if not hmac.compare_digest(signature, expected):
-        raise AuthError("invalid_token_signature")
-
-    try:
-        header = json.loads(_b64url_decode(encoded_header))
-        payload = json.loads(_b64url_decode(encoded_payload))
-    except (json.JSONDecodeError, ValueError) as exc:
-        raise AuthError("invalid_token_payload") from exc
-
-    if header.get("alg") != "HS256":
-        raise AuthError("unsupported_token_algorithm")
-
-    expires_at = int(payload.get("exp", 0))
-    if expires_at < int(datetime.now(UTC).timestamp()):
-        raise AuthError("token_expired")
+        payload = jwt.decode(
+            token, settings.auth_secret, algorithms=["HS256"], issuer=settings.jwt_issuer,
+            audience=settings.jwt_audience, options={"require": ["exp", "iat", "iss", "sub"]},
+        )
+    except PyJWTError as exc:
+        raise AuthError("invalid_token") from exc
 
     try:
         return Actor(user_id=payload["sub"], role=Role(payload["role"]), team=payload["team"])
@@ -137,6 +104,11 @@ def _decode_jwks_token(token: str) -> Actor:
         raise AuthError("invalid_actor_claims") from exc
 
 
+@lru_cache(maxsize=4)
+def _key_client(url: str) -> PyJWKClient:
+    return PyJWKClient(url, timeout=3)
+
+
 def _decode_cognito_token(token: str) -> Actor:
     settings = get_settings()
     if not settings.cognito_user_pool_id or not settings.cognito_client_id:
@@ -144,7 +116,7 @@ def _decode_cognito_token(token: str) -> Actor:
 
     jwks_url = _cognito_jwks_url()
     try:
-        signing_key = PyJWKClient(jwks_url).get_signing_key_from_jwt(token)
+        signing_key = _key_client(jwks_url).get_signing_key_from_jwt(token)
         payload = jwt.decode(
             token,
             signing_key.key,
@@ -153,7 +125,7 @@ def _decode_cognito_token(token: str) -> Actor:
             issuer=settings.jwt_issuer,
             options={"require": ["exp", "iat", "iss", "sub", "token_use"]},
         )
-    except InvalidTokenError as exc:
+    except PyJWTError as exc:
         raise AuthError("invalid_cognito_token") from exc
 
     if payload.get("token_use") != "id":
@@ -163,9 +135,13 @@ def _decode_cognito_token(token: str) -> Actor:
     if isinstance(groups, str):
         groups = [groups]
 
+    if not isinstance(groups, list) or not all(isinstance(group, str) for group in groups):
+        raise AuthError("invalid_cognito_role_group")
     role = _role_from_groups(groups)
-    team = payload.get("custom:team") or payload.get("team") or ("platform" if role == Role.admin else "payments")
+    team = payload.get("custom:team") or payload.get("team")
     user_id = payload.get("cognito:username") or payload["sub"]
+    if not settings.persona_issuer_enabled and user_id in [f"aegisdesk-{r.value}" for r in Role]:
+        raise AuthError("evaluation_personas_disabled")
 
     try:
         return Actor(user_id=user_id, role=role, team=team)

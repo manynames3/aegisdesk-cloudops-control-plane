@@ -1,6 +1,6 @@
 import { expect, request, test, type APIRequestContext, type Page } from "@playwright/test";
 
-const API_BASE = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://127.0.0.1:8000";
+const API_BASE = "http://127.0.0.1:8000";
 
 async function adminHeaders(api: APIRequestContext) {
   const tokenResponse = await api.post(`${API_BASE}/auth/persona-token`, {
@@ -17,7 +17,7 @@ async function adminHeaders(api: APIRequestContext) {
 async function resetState() {
   const api = await request.newContext();
   try {
-    await api.post(`${API_BASE}/admin/reset`, { headers: await adminHeaders(api) });
+    expect((await api.post(`${API_BASE}/admin/reset`, { headers: await adminHeaders(api) })).ok()).toBeTruthy();
   } finally {
     await api.dispose();
   }
@@ -72,7 +72,7 @@ test("approval workflow moves from employee request to manager decision", async 
   await useShortcutRole(page, "manager");
   await page.getByRole("button", { name: "Approvals" }).click();
   await expect(page.getByRole("heading", { name: "Approval Queue" })).toBeVisible();
-  await expect(page.locator(".approvalRow").filter({ hasText: "prod-payments-db" }).first()).toBeVisible();
+  await expect(page.locator(".approvalRow strong").filter({ hasText: /^production payments database$/ }).first()).toBeVisible();
 
   await page.getByTitle("Approve").click();
   await expect(page.getByText("approved").first()).toBeVisible();
@@ -82,7 +82,8 @@ test("approval workflow moves from employee request to manager decision", async 
 test("governance supports replay inspection and audit export", async ({ page }) => {
   await page.goto("/");
   await useShortcutRole(page, "admin");
-
+  page.once("dialog", dialog => dialog.accept());
+  await page.getByRole("button", { name: "Seed data" }).click();
   await page.getByRole("button", { name: "Seed data" }).click();
   await page.getByRole("button", { name: "Governance" }).click();
 
@@ -104,7 +105,7 @@ test("governance supports replay inspection and audit export", async ({ page }) 
   await expect(page.getByText("Audit CSV export generated")).toBeVisible();
 });
 
-test("incident investigation completes a governed Jira action against a controlled HTTP fixture", async ({ page }) => {
+test("incident investigation completes a governed Jira action against a controlled HTTP fixture", async ({ page }, testInfo) => {
   page.on("dialog", dialog => dialog.accept());
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.goto("/");
@@ -128,28 +129,68 @@ test("incident investigation completes a governed Jira action against a controll
   await page.getByLabel("Investigation entry").fill("A recent deployment may be related; evidence is currently unavailable.");
   await page.getByRole("button", { name: "Add entry" }).click();
   await expect(page.getByText("hypothesis / operator supplied")).toBeVisible();
-  await page.getByRole("button", { name: "Actions", exact: true }).last().click();
+  const caseActions = page.getByRole("navigation", { name: "Incident sections" }).getByRole("button", { name: "Actions" });
+  await caseActions.click();
   await page.getByRole("button", { name: "Propose Jira ticket" }).click();
   await page.getByRole("button", { name: "Request approval", exact: true }).click();
   await expect(page.getByText("pending approval", { exact: true })).toBeVisible();
   await useShortcutRole(page, "manager");
   await page.getByRole("button", { name: /Checkout error investigation/ }).click();
-  await page.getByRole("button", { name: "Actions", exact: true }).last().click();
+  await caseActions.click();
   await page.getByRole("button", { name: "Approve exact action" }).click();
   await expect(page.getByText("approved", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Execute approved action" }).click();
   await expect(page.getByText("succeeded", { exact: true })).toBeVisible();
-  await page.screenshot({ path: "../../docs/evidence/screenshots/incident-actions-controlled-desktop.png", fullPage: true });
+  await page.screenshot({ path: testInfo.outputPath("incident-actions-controlled-desktop.png"), fullPage: true });
   await page.getByRole("button", { name: "Ticket", exact: true }).click();
   await expect(page.getByRole("link", { name: /^OPS-\d+$/ })).toHaveAttribute("href", /127\.0\.0\.1:8766\/browse\/OPS-/);
   await page.getByRole("button", { name: "Timeline", exact: true }).click();
   await expect(page.getByText("action succeeded", { exact: true })).toBeVisible();
   await page.setViewportSize({ width: 1024, height: 768 });
-  await page.screenshot({ path: "../../docs/evidence/screenshots/incident-timeline-controlled-tablet.png", fullPage: true });
+  await page.screenshot({ path: testInfo.outputPath("incident-timeline-controlled-tablet.png"), fullPage: true });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBeTruthy();
   await page.getByRole("button", { name: "Incident queue", exact: true }).click();
   await page.setViewportSize({ width: 1440, height: 1000 });
-  await page.screenshot({ path: "../../docs/evidence/screenshots/incident-queue-controlled-desktop.png", fullPage: true });
+  await page.screenshot({ path: testInfo.outputPath("incident-queue-controlled-desktop.png"), fullPage: true });
+});
+
+test("walkthrough never approves an existing request on the manager's behalf", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Walkthrough", exact: true }).click();
+  await page.getByRole("button", { name: /Route scoped access/ }).click();
+  await expect(page.getByText("approval_required").first()).toBeVisible();
+  await page.getByRole("button", { name: /Review as a manager/ }).click();
+  await expect(page.getByText("1 pending")).toBeVisible();
+  await page.getByRole("button", { name: /Review as a manager/ }).click();
+  await expect(page.getByText("1 pending")).toBeVisible();
+  await expect(page.getByTitle("Approve")).toBeEnabled();
+});
+
+test("mobile incident update survives reload and navigation", async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.goto("/");
+  const create = page.getByRole("button", { name: "New incident" });
+  await expect(create).toBeInViewport();
+  await create.click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("Title", { exact: true }).fill("Mobile incident check");
+  await dialog.getByLabel("Description").fill("Controlled workflow test.");
+  await dialog.getByLabel("AWS service").fill("Lambda");
+  await dialog.getByLabel("Affected resource").fill("checkout-api");
+  await dialog.getByLabel("Environment").fill("test");
+  await dialog.getByRole("button", { name: "Create incident" }).click();
+  await page.getByRole("button", { name: "Investigate", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Resolve incident" })).toBeVisible();
+  await page.reload();
+  await page.getByRole("button", { name: /Mobile incident check/ }).click();
+  await expect(page.getByRole("button", { name: "Timeline", exact: true })).toBeInViewport();
+  await expect(page.getByRole("button", { name: "Resolve incident" })).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath("incident-mobile.png"), fullPage: true });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBeTruthy();
+  await page.getByRole("button", { name: "Navigation and access" }).click();
+  await page.getByRole("button", { name: "Integrations" }).click();
+  await expect(page.getByRole("heading", { name: "Integration configuration" })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBeTruthy();
 });
 
 test("incident queue distinguishes API failure from an empty team queue", async ({ page }) => {

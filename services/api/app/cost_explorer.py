@@ -2,10 +2,11 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 import boto3
+from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
 from .settings import Settings
@@ -16,19 +17,16 @@ class CostExplorerUnavailable(Exception):
 
 
 def get_cost_summary(settings: Settings, store: Any, period_days: int = 7) -> dict[str, Any]:
+    if not settings.enable_cost_explorer:
+        raise CostExplorerUnavailable("cost_explorer_disabled")
     cache_key = (
-        f"cost-summary:v1:{settings.cost_explorer_scope}:"
+        f"cost-summary:v2:{settings.cost_explorer_scope}:"
         f"{settings.cost_explorer_tag_key}:{settings.cost_explorer_tag_value}:{period_days}"
     )
     cached = store.get_cache(cache_key)
     if cached:
         payload = json.loads(cached)
         payload["cache_hit"] = True
-        return payload
-
-    if not settings.enable_cost_explorer:
-        payload = _fallback_summary("cost_explorer_disabled", period_days)
-        store.set_cache(cache_key, json.dumps(payload), settings.cost_cache_ttl_seconds)
         return payload
 
     payload = _query_cost_explorer(settings, period_days)
@@ -54,22 +52,35 @@ def _query_cost_explorer(settings: Settings, period_days: int) -> dict[str, Any]
             }
         }
 
-    client = boto3.client("ce", region_name="us-east-1")
+    by_service: dict[str, Decimal] = {}
     try:
-        response = client.get_cost_and_usage(**request)
-    except (BotoCoreError, ClientError) as exc:
+        client = boto3.client("ce", region_name="us-east-1", config=Config(
+            connect_timeout=2, read_timeout=4, retries={"total_max_attempts": 1}
+        ))
+        # Never present a truncated, malformed or timed-out report as a real total.
+        for _ in range(3):
+            response = client.get_cost_and_usage(**request)
+            if not response.get("ResultsByTime"):
+                raise CostExplorerUnavailable("missing_cost_period")
+            for result in response["ResultsByTime"]:
+                for group in result["Groups"]:
+                    service = group["Keys"][0]
+                    metric = group["Metrics"]["UnblendedCost"]
+                    amount = Decimal(metric["Amount"])
+                    if not amount.is_finite() or metric["Unit"] != "USD":
+                        raise CostExplorerUnavailable("invalid_cost_metric")
+                    by_service[service] = by_service.get(service, Decimal(0)) + amount
+            if not response.get("NextPageToken"):
+                break
+            request["NextPageToken"] = response["NextPageToken"]
+        else:
+            raise CostExplorerUnavailable("cost_report_too_large")
+    except (BotoCoreError, ClientError, KeyError, IndexError, TypeError, InvalidOperation) as exc:
         raise CostExplorerUnavailable("cost_explorer_unavailable") from exc
 
-    by_service: dict[str, Decimal] = {}
-    for result in response.get("ResultsByTime", []):
-        for group in result.get("Groups", []):
-            service = group.get("Keys", ["Unknown"])[0]
-            amount = Decimal(group.get("Metrics", {}).get("UnblendedCost", {}).get("Amount", "0"))
-            by_service[service] = by_service.get(service, Decimal("0")) + amount
-
-    total = sum(by_service.values(), Decimal("0"))
+    total = sum(by_service.values(), Decimal(0))
     largest_service = max(by_service, key=by_service.get, default="No tagged spend returned")
-    largest_amount = by_service.get(largest_service, Decimal("0"))
+    largest_amount = by_service.get(largest_service, Decimal(0))
 
     return {
         "period": f"last_{period_days}_days",
@@ -83,22 +94,6 @@ def _query_cost_explorer(settings: Settings, period_days: int) -> dict[str, Any]
         "largest_driver": largest_service,
         "largest_driver_usd": round(float(largest_amount), 4),
         "recommendation": _recommendation(largest_service, total),
-        "estimated_savings_usd": round(float(total) * 0.2, 4),
-    }
-
-
-def _fallback_summary(reason: str, period_days: int) -> dict[str, Any]:
-    return {
-        "period": f"last_{period_days}_days",
-        "source": "local_fallback",
-        "reason": reason,
-        "cache_hit": False,
-        "cache_ttl_seconds": 0,
-        "total_usd": 184.72,
-        "largest_driver": "cloud model experimentation",
-        "largest_driver_usd": 91.18,
-        "recommendation": "route repeated low-value prompts locally or cache approved answers",
-        "estimated_savings_usd": 37.4,
     }
 
 

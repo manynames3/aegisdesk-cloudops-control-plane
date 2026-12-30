@@ -1,192 +1,144 @@
-# AegisDesk CloudOps Control Plane
+![AegisDesk and AgentGate MCP. Give agents evidence. Keep control of changes.](docs/assets/aegisdesk.svg)
 
-[![CI](https://github.com/manynames3/aegisdesk-cloudops-control-plane/actions/workflows/ci.yml/badge.svg)](https://github.com/manynames3/aegisdesk-cloudops-control-plane/actions/workflows/ci.yml)
+<p align="center">
+  <a href="#quickstart"><strong>Run locally</strong></a> ·
+  <a href="#reliability-tests"><strong>Test results</strong></a> ·
+  <a href="docs/integrations/agentgate-v2.md#install-in-an-existing-environment"><strong>Self-host</strong></a>
+</p>
 
-**Kubernetes engineering work sample:** [Local Helm + Kind runbook](infra/helm/README.md) · [CI evidence ledger](docs/evidence/kubernetes-local.md). Runs only the containerized API + OPA in a disposable evaluation cluster, not the hosted AWS workload.
+**Investigate infrastructure risks without handing cloud credentials to a coding agent.** AgentGate MCP lets Codex and Claude Code inspect Terraform reviews, Kubernetes workloads and GitHub changes. AegisDesk gives on-call teams a shared incident workspace.
 
-AegisDesk is a self-hosted AWS CloudOps control plane for incident investigation and governed response. It preserves team-scoped cases, retrieves read-only evidence and runbooks, requires independent approval of an exact Jira action, and records confirmed or uncertain outcomes. Cognito/JWKS authentication, OPA/Rego policy, redaction, Bedrock routing, DynamoDB audit records, Cost Explorer, and request replay support the workflow.
+When Terraform policy blocks a plan, the agent can explain why. A human reviewer can approve [one simulated impact report](#one-approval-four-attempts). **The plan stays blocked.** AgentGate has no infrastructure write tools.
 
-> Operational AI with identity, policy, approval, and evidence enforced by the backend.
+<p align="center">
+  <a href="https://github.com/manynames3/aegisdesk-cloudops-control-plane/actions/workflows/ci.yml"><img alt="Continuous integration on main" src="https://github.com/manynames3/aegisdesk-cloudops-control-plane/actions/workflows/ci.yml/badge.svg?branch=main"></a>
+  <a href="docs/releases/agentgate-v2.1.0.md"><img alt="AgentGate MCP 2.1" src="https://img.shields.io/badge/AgentGate-2.1-007D70"></a>
+  <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-244952"></a>
+</p>
 
-[Live evaluation](https://d27myiy7bbj1rz.cloudfront.net) | [Reviewer guide](docs/reviewer-guide.md) | [C4 architecture](docs/architecture.md) | [ADRs](docs/adrs/README.md) | [Documentation map](docs/README.md)
+[![AgentGate review queue for the payments team showing two creates, one replacement and 11 policy findings.](docs/evidence/screenshots/agentgate-v2.png)](docs/evidence/screenshots/agentgate-v2.png)
 
-**Status:** deployed AWS evaluation, not a customer production service. The latest redeploy and public API readiness were verified on October 13, 2026; authenticated DynamoDB-backed case listing and desktop/mobile rendering were verified on October 10. Hosted case writes and live Jira/CloudWatch workflows remain unverified; those integrations are unconfigured. [Passing CI](https://github.com/manynames3/aegisdesk-cloudops-control-plane/actions/runs/38352636804), [successful deployment](https://github.com/manynames3/aegisdesk-cloudops-control-plane/actions/runs/38352824446), and [verification scope](docs/evidence/live-operations.md).
+## Quickstart
 
-## Problem, Solution, And Value
+The sandbox starts a gateway, Keycloak and PostgreSQL with fictional data. **No cloud account, API keys or AI subscription required.**
 
-- **Problem:** incident context, approvals, and AI answers can become disconnected, leaving operators without a reviewable account of what was requested or executed.
-- **Solution:** a case workspace and policy-enforced API keep identity, evidence, exact action arguments, approval, dispatch, and reconciliation together.
-- **Operational value:** reviewers can inspect decisions and unresolved outcomes. Operators avoid blind retries after ambiguous ticket responses. No response-time savings or customer usage metrics are claimed.
+Use macOS or Linux with Python 3.12, Node.js 22, npm and Docker Compose v2. The verification command exercises all nine tools and leaves a request for review.
 
-## Engineering Highlights
+```sh
+git clone https://github.com/manynames3/aegisdesk-cloudops-control-plane.git
+cd aegisdesk-cloudops-control-plane
+./agentgate up
+./agentgate verify
+```
 
-- **Policy outside the model:** OPA/Rego evaluates routing and tool permissions; incident actions additionally require an independent, same-team approver and a fingerprint of the exact action.
-- **Failure-aware dispatch:** conditional version writes claim execution before external I/O. Timeouts stay unresolved until a matching Jira issue is read and verified; this is not exactly-once delivery.
-- **Trustworthy grounding:** packaged runbooks carry source metadata. Case evidence distinguishes empty, unavailable, and stale results; cases never substitute fixture logs.
-- **Reviewable governance:** sanitized replay packets, JSON/CSV audit export, correlation IDs, bounded log queries, quotas, and a model kill switch make decisions inspectable.
+1. **Inspect the request.** Open the [review console](http://127.0.0.1:9187/gateway). Sign in as `reviewer` using the password file printed at startup. Select the pending `review_demo` request.
+2. **Check the risk.** Look for one replacement and 11 findings, including broad IAM permissions and public database access. AgentGate reads [sanitized TerraGate findings](docs/integrations/agentgate.md#terragate-exchange) and keeps raw plan values out of the conversation.
+3. **Approve one simulation.** Choose **Approve simulation → Generate report → View request trace**. Match the request ID to the decision and the report.
 
-## Tech Stack
+Run `./agentgate down` to stop the sandbox. It keeps the local database for your next session.
 
-| Area | Implementation |
+<details>
+<summary><strong>Connect Codex or another MCP client</strong></summary>
+
+Register the server once. Start Codex from the same shell. Only the triage role is needed for the example below.
+
+```sh
+export AGENTGATE_TOKEN="$(./agentgate token triage)"
+codex mcp add agentgate --url http://127.0.0.1:9187/mcp --bearer-token-env-var AGENTGATE_TOKEN
+codex mcp list
+```
+
+> Use AgentGate to inspect `review_demo`. How many resources would be replaced? Cite the policy rule IDs behind the block and tell me what the evidence leaves uncertain.
+
+Sandbox tokens expire after 15 minutes. Repeat the export and restart the client to renew. Keep reviewer credentials out of agent workspaces. The [connection guide](docs/integrations/agentgate-v2.md#connect-an-agent) covers Streamable HTTP, role selection and all nine tools.
+
+</details>
+
+<details>
+<summary><strong>Prefer a five-tool demo without Docker?</strong></summary>
+
+Stop the team sandbox first. Both launchers use port 9187. With Python 3.12, Node.js 22, npm, Bash and curl installed, run `npm run demo:agentgate` from the checkout. Open [Approvals](http://127.0.0.1:3187) and select `reviewer.token` from the temporary folder printed in the terminal. Press Ctrl-C in that terminal to stop the demo and remove its temporary workspace.
+
+[Codex CLI](docs/integrations/agentgate.md#codex-cli) · [Claude Code](docs/integrations/agentgate.md#claude-code) · [Python client](docs/integrations/agentgate.md#run-the-sdk-walkthrough) · [Download the 65-second walkthrough](https://raw.githubusercontent.com/manynames3/aegisdesk-cloudops-control-plane/main/docs/evidence/agentgate.mp4)
+
+</details>
+
+## One approval, four attempts
+
+What happens if four requests try to use the same approval at once? In the [browser test](apps/web/tests/agentgate-v2.cjs), a reviewer signed in with a password and one-time code. Four requests raced to generate the same report.
+
+**One succeeded. Three returned HTTP 409. No infrastructure changed.**
+
+| [The report](docs/evidence/screenshots/agentgate-v2-report.png) | [The audit trail](docs/evidence/screenshots/agentgate-v2-trace.png) |
 | --- | --- |
-| Frontend | Next.js, TypeScript, Playwright; static AWS export |
-| API | Python, FastAPI, Pydantic, Mangum on Lambda |
-| Identity and policy | Cognito Hosted UI, PKCE, JWKS; OPA/Rego |
-| State | DynamoDB hosted; SQLite local; versioned incident snapshots |
-| AI and cost | Bedrock Nova Lite, deterministic fallback, AWS Cost Explorer cache |
-| Integrations | In-process CloudWatch/Jira/ServiceNow adapters; separate local-fixture MCP server |
-| Infrastructure and delivery | Terraform, S3/CloudFront, API Gateway, GitHub Actions/OIDC, Docker Compose |
-| Observability | Structured CloudWatch logs, OpenTelemetry instrumentation, local Jaeger |
+| [![The simulation shows the projected impact and a blocked policy decision.](docs/evidence/screenshots/agentgate-v2-report.png)](docs/evidence/screenshots/agentgate-v2-report.png) | [![The request trace shows one simulation followed by three blocked attempts.](docs/evidence/screenshots/agentgate-v2-trace.png)](docs/evidence/screenshots/agentgate-v2-trace.png) |
 
-## Evidence Matrix
+Each approval covers a specific requester, artifact, revision, policy and expiration. PostgreSQL commits the report and its audit event together. A new plan revision or [emergency suspension](docs/integrations/agentgate-v2.md#emergency-access) invalidates outstanding approvals.
 
-| Area | Evidence |
+## What each role can do
+
+| Role | A question the team can answer |
 | --- | --- |
-| IaC | [Terraform](infra/terraform/main.tf), fmt/validate in CI, [verified plan/apply](docs/evidence/live-operations.md) |
-| CI/CD | [Nine-job CI](.github/workflows/ci.yml), [manual-gated AWS deployment](.github/workflows/deploy-aws.yml) |
-| Security | [Runtime IAM](infra/terraform/main.tf), [Cognito/JWKS](services/api/app/auth.py), [Rego policies](policies), [data boundary](docs/security/customer-data-boundary.md), secret scan |
-| Reliability | [Versioned dispatch and reconciliation](services/api/app/incidents.py), [failure/recovery procedures](docs/operations/incident-workflow.md) |
-| Observability | [Instrumentation](services/api/app/observability.py), [real historical Lambda logs](docs/evidence/live-operations.md); hosted trace export/alerts remain gaps |
-| Cost | Serverless idle profile, quotas/cache/kill switch, [cost drivers](docs/deployment/self-hosted.md#expected-cost); Budget is not a spending cap |
-| Operations | [Runbooks](docs/operations/README.md), [troubleshooting](docs/support/troubleshooting.md), [cleanup](docs/deployment/self-hosted.md#teardown) |
-| Testing | [API tests](services/api/tests), [browser tests](apps/web/tests), [policy tests](policies), [controlled load smoke](docs/evidence/load-smoke.md), MCP/container/infra checks |
-| Documentation | [C4](docs/architecture.md), [ADRs](docs/adrs/README.md), [tradeoffs](docs/architecture/tradeoffs.md), [technical evidence](docs/evidence/technical-review.md) |
+| **Triage** | What changed in this PR? Which pods are restarting? What evidence supports the incident timeline? |
+| **Release** | Which rules blocked this plan? Can I request a simulation for this exact revision? |
+| **Reviewer** | Does this request match the evidence? Should I approve, reject or withdraw it? |
+| **Audit** | Who requested the report, which policy ran and what happened on retry? |
 
-The October 10 release passed 61 API tests, 13 browser tests, six control evaluations, nine OPA tests, and three container builds. These are dated verification results, not a hosted load benchmark or proof of customer integration readiness.
+The [gateway policy](policies/agentgate.rego) governs tool discovery and direct calls. The reviewer uses a separate browser identity. The sandbox simulates Kubernetes, GitHub and AWS. Self-hosted installations support scoped Kubernetes and GitHub reads. The AWS alarm tool uses fixtures only.
 
-## Architecture
+## Reliability tests
 
-The browser loads a static Next.js export from CloudFront/private S3 and calls FastAPI through API Gateway/Lambda. The API verifies identity, evaluates packaged OPA policy, redacts data, and uses in-process adapters and DynamoDB state. Bedrock and Cost Explorer are optional routes; CloudWatch/Jira require operator configuration. The standalone MCP server is local fixture tooling, not a production approval boundary.
+The [AgentGate 2.1 verification run](https://github.com/manynames3/aegisdesk-cloudops-control-plane/actions/runs/52412356279) passed **11 of 11 jobs**, including [52 gateway tests and 15 Rego tests](https://github.com/manynames3/aegisdesk-cloudops-control-plane/actions/runs/52412356279/job/162127280929).
 
-See the [C4 context/container diagrams, runtime and auth flows, AWS boundaries, and CI/CD shape](docs/architecture.md). [ADR-012](docs/adrs/012-persistent-incident-actions.md) explains the action gate; [tradeoffs](docs/architecture/tradeoffs.md) explain Lambda, DynamoDB, Cognito, and OPA.
+| Drill | What happened in [CI](https://github.com/manynames3/aegisdesk-cloudops-control-plane/actions/runs/52412356279/job/162127280979) |
+| --- | --- |
+| Drain a Kubernetes worker under load | **810 of 810 calls succeeded** over two minutes. The 95th percentile was 1.961 seconds against a two-second target. |
+| Stop the PostgreSQL primary worker | CloudNativePG promoted a standby. Audited requests resumed in **84.6 seconds**. All eight prior events survived and the former primary rejoined. |
+| Restore to a point in time | PostgreSQL replayed the backup through the selected checkpoint and excluded subsequent events. |
+| Revoke an active credential | The gateway rejected the old token after access resumed. Previous approvals stayed invalid. |
 
-## Screenshots
+These drills used disposable clusters on a single host. Before rollout, test your own traffic, failure domains, identity provider and archive retention. The [v2.1 deployment checklist](docs/releases/agentgate-v2.1.0.md) separates the verified controls from site-specific checks.
 
-**Hosted AWS evaluation, October 10, 2026:** a real empty team queue, not customer usage or a connected operational integration.
+<details>
+<summary><strong>Reproduce the results and capture screenshots</strong></summary>
 
-![Hosted incident workspace](docs/evidence/screenshots/incident-hosted-desktop.png)
+Use a disposable checkout with Chrome installed and ports 8188 and 9187 free. The browser test creates its own credentials and removes its sandbox on exit. The cluster drills require kind, Helm, kubectl and OpenSSL. They create and delete their own local clusters.
 
-**Controlled local action workflow:** the actual application below used a loopback Jira HTTP fixture and a controlled case, with earlier branding. The action records its target, requester, policy, approver, and outcome. This verifies the local workflow, not live Jira success.
+```sh
+npm run evals:agentgate
+mkdir -p tmp/agentgate-screens
+SCREEN_DIR="$PWD/tmp/agentgate-screens" bash scripts/test-agentgate-v2.sh
+bash scripts/test-agentgate-kind.sh
+AGENTGATE_HA=1 bash scripts/test-agentgate-kind.sh
+```
 
-![Approved action from controlled local testing](docs/evidence/screenshots/incident-actions-controlled-desktop.png)
+[CI workflow](.github/workflows/ci.yml) · [Network policy](ops/agentgate/network.example.yaml) · [Audit verification](docs/integrations/agentgate-v2.md#independent-audit-snapshots) · [Alert rules](ops/agentgate/alerts.yml)
 
-See the [case queue and timeline captures](docs/operations/incident-workflow.md#verification-and-remaining-scope) and [supporting chat/governance gallery](docs/evidence/README.md).
+</details>
 
-## Try It
+## AegisDesk incident workspace
 
-Open the [live evaluation](https://d27myiy7bbj1rz.cloudfront.net). Use the sidebar's evaluation access to inspect employee, manager, and admin views. **Walkthrough** exercises redaction, scoped access approval, and governance replay. In **Governance**, select an event to inspect its decision packet or export JSON/CSV. Access approval records do not provision AWS access.
+Follow a case from the first alert to a reviewed response. Operators can collect evidence, record hypotheses and propose a Jira ticket for independent approval. The [incident workflow](docs/operations/incident-workflow.md) runs separately from AgentGate. Live Jira and CloudWatch integrations require site configuration and verification.
 
-The [product page](https://d27myiy7bbj1rz.cloudfront.net/marketing) and [self-hosted pilot package](docs/product/pilot-package.md) explain the intended deployment audience.
+### Screenshots
 
-## Local Run
+[![AegisDesk incident queue with a selected case and investigation controls](docs/evidence/screenshots/incident-queue-controlled-desktop.png)](docs/evidence/screenshots/incident-queue-controlled-desktop.png)
 
-From the repository root, with Docker Compose installed:
+[Incident timeline](docs/evidence/screenshots/incident-timeline-controlled-tablet.png) · [Jira review](docs/evidence/screenshots/incident-actions-controlled-desktop.png) · [Mobile approval](docs/evidence/screenshots/agentgate-v2-mobile.png) · [Evidence gallery](docs/evidence/README.md)
 
-```bash
-cp .env.example .env
+### Local run
+
+Start the AegisDesk workspace, API, OPA and Jaeger from the repository root. To start AgentGate separately, follow the [quickstart](#quickstart).
+
+```sh
+test -e .env || cp .env.example .env
 docker compose up --build
 ```
 
-Open `http://localhost:3000`; API docs are at `http://localhost:8000/docs` and Jaeger at `http://localhost:16686`. Compose explicitly supplies evaluation defaults; changing `.env` alone does not override its service environment.
+Open [AegisDesk](http://localhost:3000), [API docs](http://localhost:8000/docs) or [Jaeger](http://localhost:16686). Stop the workspace with `docker compose down`.
 
-Direct process alternative, in separate terminals:
+---
 
-```bash
-cd services/api
-python3 -m venv .venv
-.venv/bin/pip install -r requirements.txt
-.venv/bin/uvicorn app.main:app --reload --port 8000
-```
+**Plan a pilot** &nbsp; [Self-host AgentGate](docs/integrations/agentgate-v2.md#install-in-an-existing-environment) · [Deploy AegisDesk](docs/deployment/self-hosted.md) · [Review data boundaries](docs/security/customer-data-boundary.md) · [Pilot checklist](docs/product/pilot-package.md)
 
-```bash
-npm --prefix apps/web ci
-npm run dev:web
-```
-
-The direct API's default `auto` policy mode selects OPA when available/configured, otherwise Python policy fallback; Compose uses HTTP OPA. See [self-hosted setup](docs/deployment/self-hosted.md) for identity, policy, model, integration, and persistence settings.
-
-## Validation
-
-From the repository root after installing local dependencies; OPA and Terraform must be available for their checks:
-
-```bash
-npm run test:api
-npm run build:web
-npm run test:e2e
-npm run evals
-npm run smoke:load
-npm run smoke:mcp
-npm run security:scan
-opa test policies
-terraform -chdir=infra/terraform init -backend=false
-npm run validate:infra
-git diff --check
-```
-
-CI also builds the API, web, and MCP images. Browser tests use an isolated local Jira fixture; adapter/DynamoDB contract tests do not replace live provider validation. [Test evidence and boundaries](docs/evidence/technical-review.md).
-
-## Deployment And Identity
-
-[Terraform](infra/terraform) provisions the AWS path. [GitHub Actions](.github/workflows/deploy-aws.yml) uses OIDC rather than stored AWS keys: build Lambda package, validate/plan, then apply/publish/invalidate/smoke only with `confirm=deploy` and the configured GitHub environment. Review the plan and cost impact before apply. [Deployment and recovery instructions](docs/deployment/self-hosted.md).
-
-Evaluation supports Cognito Hosted UI sign-in and a labeled shortcut. Temporary persona credentials are generated for reviewers, not personal accounts. A customer deployment must configure its own identity and integrations and disable evaluation access:
-
-```text
-NEXT_PUBLIC_AEGISDESK_MODE=production
-NEXT_PUBLIC_SHOW_EVALUATION_TOOLS=false
-AEGISDESK_PERSONA_ISSUER_ENABLED=false
-AEGISDESK_AUTH_MODE=cognito
-AEGISDESK_DATA_BOUNDARY_MODE=customer_strict
-```
-
-Apply these settings to the actual frontend build and API deployment: current Terraform/Compose evaluation defaults are not a turnkey production configuration. Integration secrets stay server-side; automated Secrets Manager delivery is not implemented.
-
-## Security, Privacy, And Boundaries
-
-The API derives role/team from verified claims, not browser fields. S3 blocks public access and serves through CloudFront origin access control. API ingress is public HTTPS with backend authentication, not a private VPC boundary. Runtime IAM scopes state, logs, and identity resources; Cost Explorer and configurable log-query permissions need explicit review.
-
-Redaction runs before external model routing. `customer_strict` blocks external model calls and fixture workflows, but is not physical network isolation. Replay/storage can contain sensitive operational input; pattern-based redaction is not complete DLP. Incident timelines are mutable, not immutable compliance archives. [Security model](docs/security/security-overview.md), [data handling](docs/security/data-handling.md), and [threat model](docs/security/threat-model.md).
-
-## Observability And Cost
-
-Structured logs capture route, status, duration, trace ID when available, and a separate request correlation ID. Readiness checks cover store and policy. OpenTelemetry can export to local Jaeger; no hosted trace export, managed dashboard, alarm response drill, or SLO attainment is claimed. [Observability evidence](docs/evidence/live-operations.md) and [trace/export limitations](docs/evidence/trace-sample.md).
-
-No always-on AWS compute is required. Prompt limits, role quotas, Bedrock token limits/kill switch, Cost Explorer caching, bounded log queries, API throttling, and short log retention limit exposure. The AWS Budget records a threshold; it does not stop spend. Costs depend on traffic, tokens, storage, and queries, not a guaranteed monthly price. [Cost model](docs/deployment/self-hosted.md#expected-cost).
-
-## Cleanup And Recovery
-
-`docker compose down` stops local services while preserving the data volume. Export required audit/case evidence and review backups before deleting data. For AWS, review the [teardown procedure](docs/deployment/self-hosted.md#teardown), retained state/bucket versions, and external Jira records before an intentional destroy.
-
-Policy failures block mutations. Ambiguous ticket outcomes require reconciliation rather than blind redispatch. Rollback/recovery instructions are documented, but no hosted recovery drill is claimed. [Operational runbooks](docs/operations/README.md) and [incident recovery](docs/operations/incident-workflow.md#failure-and-recovery).
-
-## Known Limitations And Next Work
-
-- Public reviewer personas remain enabled; enterprise identity federation and a customer rollout are not verified.
-- Hosted case writes and live CloudWatch/Jira/ServiceNow workflows need verification. Integration configuration is not a connection test.
-- Case retention/backups, immutable archives, scalable queue pagination, and unified incident/chat export remain incomplete.
-- Case AI analysis, ticket updates, cloud mitigation, and authenticated production MCP transport are not implemented. Deterministic guidance and operator hypotheses are not verified root causes.
-
-Next: verify one real sandbox workflow end-to-end, exercise hosted write/recovery and retention, then export a real trace and define actionable alerts. [Full limitations](docs/support/known-limitations.md) and [readiness matrix](docs/architecture/production-readiness-matrix.md).
-
-## Repository Structure
-
-```text
-apps/web/                 Incident workspace, chat/governance, marketing, browser tests
-services/api/             API, auth, policy, adapters, persistence, model routing, tests
-services/mcp-tools/       Separate local-fixture MCP tools
-policies/                 Rego policies and tests
-evals/                    Safety and control evaluations
-infra/terraform/          AWS infrastructure and deployment state configuration
-infra/docker/             Local runtime assets
-infra/helm/               Optional Kubernetes packaging; not the hosted deployment
-docs/architecture/        System, API, audit, tradeoff, and readiness docs
-docs/adrs/                Architecture decision records
-docs/deployment/          Self-hosted setup, rotation, recovery, and teardown
-docs/operations/          Failure runbooks and incident lifecycle
-docs/security/            Privacy, governance, boundary, and threat model
-docs/integrations/        Adapter contracts and MCP notes
-docs/knowledge/           Packaged runbooks and source metadata
-docs/evidence/            Dated validation, live evidence, and real screenshots
-docs/product/             Use cases, positioning, pilot scope, and ROI assumptions
-docs/sales/               Buyer brief and evaluation materials
-```
+**Inspect the design** &nbsp; [Architecture](docs/architecture.md) · [Security model](docs/security/security-overview.md) · [Threat model](docs/security/threat-model.md) · [Engineering guide](docs/engineering-guide.md) · [All docs](docs/README.md)

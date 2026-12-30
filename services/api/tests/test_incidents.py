@@ -108,7 +108,12 @@ def test_incident_requires_auth_and_is_team_scoped():
         ).status_code
         == 404
     )
-    assert len(client.get("/incidents", headers=headers()).json()["incidents"]) == 1
+    queue = client.get("/incidents", headers=headers()).json()
+    assert len(queue["incidents"]) == 1
+    assert queue["next_cursor"] is None
+    assert not {"description", "evidence", "notes", "timeline"}.intersection(queue["incidents"][0])
+    detail = client.get(f"/incidents/{case['incident_id']}", headers=headers()).json()
+    assert detail["timeline"] == case["timeline"]
 
 
 def test_incident_transition_and_version_conflict():
@@ -265,6 +270,17 @@ def test_approval_is_independent_and_execution_requires_approval(jira):
         == 403
     )
     assert len(jira) == 0
+
+
+def test_issue_type_change_requires_new_approval(jira, monkeypatch):
+    case, action_id = approved_case()
+    monkeypatch.setenv("AEGISDESK_JIRA_ISSUE_TYPE", "Incident")
+    result = client.post(
+        f"/incidents/{case['incident_id']}/actions/{action_id}/execute",
+        headers=headers(), json={"version": case["version"]},
+    )
+    assert result.status_code == 409
+    assert not jira
 
 
 def test_approval_expiry_and_action_tampering_block_dispatch(jira):
@@ -465,7 +481,7 @@ def test_sqlite_case_survives_restart_and_conditional_write_is_atomic(tmp_path):
     local = DemoStore(database)
     local.save_case({"team": "payments", "incident_id": "INC-1", "version": 1}, 0)
     reopened = DemoStore(database)
-    assert reopened.list_cases("payments")[0]["version"] == 1
+    assert reopened.get_case("payments", "INC-1")["version"] == 1
     barrier = Barrier(2)
 
     def update():
@@ -577,7 +593,10 @@ def test_dynamo_case_contract_paginates_and_uses_conditional_versions():
 
     dynamo = DynamoStore.__new__(DynamoStore)
     dynamo._table = Table()
-    assert len(dynamo.list_cases("payments")) == 2
+    cases, cursor = dynamo.case_page("payments")
+    assert cursor == "INC-1"
+    following, cursor = dynamo.case_page("payments", cursor)
+    assert len(cases + following) == 2 and cursor is None
     assert all(query["ConsistentRead"] for query in dynamo._table.queries)
     assert "ExclusiveStartKey" in dynamo._table.queries[1]
     case = {"team": "payments", "incident_id": "INC-1", "version": 1}

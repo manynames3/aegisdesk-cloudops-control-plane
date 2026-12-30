@@ -1,16 +1,17 @@
 from __future__ import annotations
 
-import os
 import json
+import os
 import sqlite3
 import threading
-from decimal import Decimal
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 from uuid import uuid4
 
 import boto3
 from boto3.dynamodb.conditions import Key
+from botocore.exceptions import BotoCoreError, ClientError
 
 from .models import (
     Actor,
@@ -32,7 +33,29 @@ def _quota_key(actor: Actor) -> str:
     return f"{actor.role.value}#{actor.team}#{_quota_window()}"
 
 
-class DemoStore:
+class StoreMetrics:
+    def metrics(self) -> MetricsSummary:
+        events, routes = self.events, self.model_routes
+        local_model_requests = sum(1 for route in routes if route.provider == "local")
+        cloud_model_requests = sum(1 for route in routes if route.provider == "bedrock")
+        redactions_total = sum(1 for event in events if event.event_type in {"pii.detected", "secret.detected"})
+        denied_actions = sum(1 for event in events if event.event_type in {"policy.denied", "tool.blocked", "quota.denied"})
+        tool_calls_total = sum(1 for event in events if event.event_type == "tool.called")
+        approvals_pending = sum(1 for approval in self.approvals if approval.status == ApprovalStatus.pending)
+
+        return MetricsSummary(
+            requests_total=sum(1 for event in events if event.event_type == "request.received"),
+            estimated_spend_usd=round(sum(route.estimated_cost_usd for route in routes), 6),
+            local_model_requests=local_model_requests,
+            cloud_model_requests=cloud_model_requests,
+            redactions_total=redactions_total,
+            denied_actions=denied_actions,
+            approvals_pending=approvals_pending,
+            tool_calls_total=tool_calls_total,
+        )
+
+
+class DemoStore(StoreMetrics):
     def __init__(self, db_path: str | None = None) -> None:
         self.db_path = db_path or os.getenv("AEGISDESK_DB_PATH", "data/aegisdesk.db")
         if self.db_path != ":memory:":
@@ -114,15 +137,14 @@ class DemoStore:
         return [ModelRoute.model_validate_json(row["payload"]) for row in rows]
 
     def add_event(self, event: AuditEvent) -> None:
-        payload = event.model_dump_json()
         with self._lock, self._conn:
-            self._conn.execute(
-                """
-                INSERT OR REPLACE INTO audit_events (event_id, request_id, event_type, timestamp, payload)
-                VALUES (?, ?, ?, ?, ?)
-                """,
-                (event.event_id, event.request_id, event.event_type, event.timestamp.isoformat(), payload),
-            )
+            self._insert_event(event)
+
+    def _insert_event(self, event: AuditEvent) -> None:
+        self._conn.execute(
+            "INSERT INTO audit_events (event_id, request_id, event_type, timestamp, payload) VALUES (?, ?, ?, ?, ?)",
+            (event.event_id, event.request_id, event.event_type, event.timestamp.isoformat(), event.model_dump_json()),
+        )
 
     def prune_audit_events(self, retention_days: int) -> int:
         cutoff = datetime.now(UTC) - timedelta(days=max(1, retention_days))
@@ -144,60 +166,28 @@ class DemoStore:
             )
 
     def add_approval(self, approval: ApprovalRequest) -> None:
-        self._save_approval(approval)
-
-    def _save_approval(self, approval: ApprovalRequest) -> None:
         with self._lock, self._conn:
             self._conn.execute(
-                """
-                INSERT OR REPLACE INTO approvals (approval_id, status, created_at, payload)
-                VALUES (?, ?, ?, ?)
-                """,
-                (
-                    approval.approval_id,
-                    approval.status.value,
-                    approval.created_at.isoformat(),
-                    approval.model_dump_json(),
-                ),
+                "INSERT INTO approvals (approval_id, status, created_at, payload) VALUES (?, ?, ?, ?)",
+                (approval.approval_id, approval.status.value, approval.created_at.isoformat(), approval.model_dump_json()),
             )
 
-    def decide_approval(self, approval_id: str, actor_id: str, role: Role, approved: bool) -> ApprovalRequest:
-        approval = self.get_approval(approval_id)
-        if role not in {Role.manager, Role.admin}:
-            raise PermissionError("approval_decision_requires_manager_or_admin")
-        if approval.status != ApprovalStatus.pending:
-            raise ValueError("approval_already_decided")
-
-        approval.status = ApprovalStatus.approved if approved else ApprovalStatus.denied
-        approval.decided_by = actor_id
-        approval.decided_at = datetime.now(UTC)
-        self._save_approval(approval)
-        return approval
-
     def get_approval(self, approval_id: str) -> ApprovalRequest:
-        for approval in self.approvals:
-            if approval.approval_id == approval_id:
-                return approval
-        raise KeyError(approval_id)
+        with self._lock:
+            row = self._conn.execute("SELECT payload FROM approvals WHERE approval_id = ?", (approval_id,)).fetchone()
+        if row is None:
+            raise KeyError(approval_id)
+        return ApprovalRequest.model_validate_json(row["payload"])
 
-    def metrics(self) -> MetricsSummary:
-        local_model_requests = sum(1 for route in self.model_routes if route.provider == "local")
-        cloud_model_requests = sum(1 for route in self.model_routes if route.provider == "bedrock")
-        redactions_total = sum(1 for event in self.events if event.event_type in {"pii.detected", "secret.detected"})
-        denied_actions = sum(1 for event in self.events if event.event_type in {"policy.denied", "tool.blocked"})
-        tool_calls_total = sum(1 for event in self.events if event.event_type == "tool.called")
-        approvals_pending = sum(1 for approval in self.approvals if approval.status == ApprovalStatus.pending)
-
-        return MetricsSummary(
-            requests_total=sum(1 for event in self.events if event.event_type == "request.received"),
-            estimated_spend_usd=round(sum(route.estimated_cost_usd for route in self.model_routes), 6),
-            local_model_requests=local_model_requests,
-            cloud_model_requests=cloud_model_requests,
-            redactions_total=redactions_total,
-            denied_actions=denied_actions,
-            approvals_pending=approvals_pending,
-            tool_calls_total=tool_calls_total,
-        )
+    def save_decision(self, approval: ApprovalRequest, event: AuditEvent) -> None:
+        with self._lock, self._conn:
+            cursor = self._conn.execute(
+                "UPDATE approvals SET status = ?, payload = ? WHERE approval_id = ? AND status = 'pending'",
+                (approval.status.value, approval.model_dump_json(), approval.approval_id),
+            )
+            if cursor.rowcount != 1:
+                raise ValueError("approval_already_decided")
+            self._insert_event(event)
 
     def reset(self) -> None:
         with self._lock, self._conn:
@@ -215,10 +205,21 @@ class DemoStore:
             return False
         return True
 
-    def list_cases(self, team: str) -> list[dict]:
+    def get_case(self, team: str, incident_id: str) -> dict | None:
         with self._lock:
-            rows = self._conn.execute("SELECT payload FROM incident_cases WHERE team = ?", (team,)).fetchall()
-        return [json.loads(row["payload"]) for row in rows]
+            row = self._conn.execute(
+                "SELECT payload FROM incident_cases WHERE team = ? AND incident_id = ?", (team, incident_id)
+            ).fetchone()
+        return json.loads(row["payload"]) if row else None
+
+    def case_page(self, team: str, cursor: str = "", limit: int = 25) -> tuple[list[dict], str | None]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT payload FROM incident_cases WHERE team = ? AND incident_id > ? ORDER BY incident_id LIMIT ?",
+                (team, cursor, limit + 1),
+            ).fetchall()
+        cases = [json.loads(row["payload"]) for row in rows[:limit]]
+        return cases, cases[-1]["incident_id"] if len(rows) > limit else None
 
     def save_case(self, case: dict, expected_version: int) -> None:
         payload = json.dumps(case)
@@ -234,21 +235,26 @@ class DemoStore:
                     raise ValueError("incident_version_conflict")
 
     def quota_count(self, actor: Actor) -> int:
-        row = self._conn.execute("SELECT count FROM quota_counters WHERE quota_key = ?", (_quota_key(actor),)).fetchone()
+        with self._lock:
+            row = self._conn.execute("SELECT count FROM quota_counters WHERE quota_key = ?", (_quota_key(actor),)).fetchone()
         return int(row["count"]) if row else 0
 
-    def increment_quota(self, actor: Actor) -> int:
+    def increment_quota(self, actor: Actor, limit: int) -> int | None:
+        if limit < 1:
+            return None
         key = _quota_key(actor)
         window = _quota_window()
         with self._lock, self._conn:
-            self._conn.execute(
+            cursor = self._conn.execute(
                 """
                 INSERT INTO quota_counters (quota_key, role, team, window, count)
                 VALUES (?, ?, ?, ?, 1)
-                ON CONFLICT(quota_key) DO UPDATE SET count = count + 1
+                ON CONFLICT(quota_key) DO UPDATE SET count = count + 1 WHERE count < ?
                 """,
-                (key, actor.role.value, actor.team, window),
+                (key, actor.role.value, actor.team, window, limit),
             )
+            if not cursor.rowcount:
+                return None
             row = self._conn.execute("SELECT count FROM quota_counters WHERE quota_key = ?", (key,)).fetchone()
         return int(row["count"])
 
@@ -274,7 +280,7 @@ class DemoStore:
             )
 
 
-class DynamoStore:
+class DynamoStore(StoreMetrics):
     def __init__(self, table_name: str | None = None) -> None:
         settings = get_settings()
         self.table_name = table_name or settings.dynamodb_table
@@ -283,22 +289,35 @@ class DynamoStore:
         self._table = boto3.resource("dynamodb", region_name=settings.aws_region).Table(self.table_name)
 
     def _query_payloads(self, pk: str) -> list[str]:
-        response = self._table.query(KeyConditionExpression=Key("pk").eq(pk), ScanIndexForward=True)
-        return [item["payload"] for item in response.get("Items", [])]
-
-    def list_cases(self, team: str) -> list[dict]:
-        cases = []
-        args = {"KeyConditionExpression": Key("pk").eq(f"INCIDENT#{team}"), "ConsistentRead": True}
+        condition = Key("pk").eq(pk)
+        if pk == "AUDIT":
+            cutoff = datetime.now(UTC) - timedelta(days=max(1, get_settings().audit_retention_days))
+            condition &= Key("sk").gte(cutoff.isoformat())
+        payloads = []
+        args = {"KeyConditionExpression": condition, "ConsistentRead": True}
         while True:
             response = self._table.query(**args)
-            cases.extend(json.loads(item["payload"]) for item in response.get("Items", []))
+            payloads.extend(item["payload"] for item in response.get("Items", []))
             if not response.get("LastEvaluatedKey"):
-                return cases
+                return payloads
             args["ExclusiveStartKey"] = response["LastEvaluatedKey"]
 
-    def save_case(self, case: dict, expected_version: int) -> None:
-        from botocore.exceptions import ClientError
+    def case_page(self, team: str, cursor: str = "", limit: int = 25) -> tuple[list[dict], str | None]:
+        pk = f"INCIDENT#{team}"
+        args = {"KeyConditionExpression": Key("pk").eq(pk), "ConsistentRead": True, "Limit": limit}
+        if cursor:
+            args["ExclusiveStartKey"] = {"pk": pk, "sk": cursor}
+        response = self._table.query(**args)
+        return (
+            [json.loads(item["payload"]) for item in response.get("Items", [])],
+            response.get("LastEvaluatedKey", {}).get("sk"),
+        )
 
+    def get_case(self, team: str, incident_id: str) -> dict | None:
+        response = self._table.get_item(Key={"pk": f"INCIDENT#{team}", "sk": incident_id}, ConsistentRead=True)
+        return json.loads(response["Item"]["payload"]) if "Item" in response else None
+
+    def save_case(self, case: dict, expected_version: int) -> None:
         args = {"Item": {"pk": f"INCIDENT#{case['team']}", "sk": case["incident_id"], "version": case["version"], "payload": json.dumps(case)}, "ConditionExpression": "attribute_not_exists(pk)" if expected_version == 0 else "#v = :v"}
         if expected_version:
             args.update(ExpressionAttributeNames={"#v": "version"}, ExpressionAttributeValues={":v": expected_version})
@@ -322,27 +341,25 @@ class DynamoStore:
         return [ModelRoute.model_validate_json(payload) for payload in self._query_payloads("ROUTE")]
 
     def add_event(self, event: AuditEvent) -> None:
+        self._table.put_item(Item=self._event_item(event))
+
+    @staticmethod
+    def _event_item(event: AuditEvent) -> dict:
         settings = get_settings()
         expires_at = int((event.timestamp + timedelta(days=max(1, settings.audit_retention_days))).timestamp())
-        self._table.put_item(
-            Item={
-                "pk": "AUDIT",
-                "sk": f"{event.timestamp.isoformat()}#{event.event_id}",
-                "entity": "audit_event",
-                "request_id": event.request_id,
-                "event_type": event.event_type,
-                "expires_at": Decimal(expires_at),
-                "payload": event.model_dump_json(),
-            }
-        )
+        return {
+            "pk": "AUDIT",
+            "sk": f"{event.timestamp.isoformat()}#{event.event_id}",
+            "entity": "audit_event",
+            "request_id": event.request_id,
+            "event_type": event.event_type,
+            "expires_at": Decimal(expires_at),
+            "payload": event.model_dump_json(),
+        }
 
     def prune_audit_events(self, retention_days: int) -> int:
-        cutoff = datetime.now(UTC) - timedelta(days=max(1, retention_days))
-        expired_events = [event for event in self.events if event.timestamp < cutoff]
-        with self._table.batch_writer() as batch:
-            for event in expired_events:
-                batch.delete_item(Key={"pk": "AUDIT", "sk": f"{event.timestamp.isoformat()}#{event.event_id}"})
-        return len(expired_events)
+        # Reads apply the retention cutoff immediately. DynamoDB TTL handles physical deletion.
+        return 0
 
     def add_route(self, route: ModelRoute) -> None:
         self._table.put_item(
@@ -356,19 +373,18 @@ class DynamoStore:
         )
 
     def add_approval(self, approval: ApprovalRequest) -> None:
-        self._save_approval(approval)
+        self._table.put_item(Item=self._approval_item(approval), ConditionExpression="attribute_not_exists(pk)")
 
-    def _save_approval(self, approval: ApprovalRequest) -> None:
-        self._table.put_item(
-            Item={
-                "pk": "APPROVAL",
-                "sk": f"{approval.created_at.isoformat()}#{approval.approval_id}",
-                "approval_id": approval.approval_id,
-                "entity": "approval",
-                "status": approval.status.value,
-                "payload": approval.model_dump_json(),
-            }
-        )
+    @staticmethod
+    def _approval_item(approval: ApprovalRequest) -> dict:
+        return {
+            "pk": "APPROVAL",
+            "sk": f"{approval.created_at.isoformat()}#{approval.approval_id}",
+            "approval_id": approval.approval_id,
+            "entity": "approval",
+            "status": approval.status.value,
+            "payload": approval.model_dump_json(),
+        }
 
     def get_approval(self, approval_id: str) -> ApprovalRequest:
         for approval in self.approvals:
@@ -376,77 +392,55 @@ class DynamoStore:
                 return approval
         raise KeyError(approval_id)
 
-    def decide_approval(self, approval_id: str, actor_id: str, role: Role, approved: bool) -> ApprovalRequest:
-        approval = self.get_approval(approval_id)
-        if role not in {Role.manager, Role.admin}:
-            raise PermissionError("approval_decision_requires_manager_or_admin")
-        if approval.status != ApprovalStatus.pending:
-            raise ValueError("approval_already_decided")
-
-        approval.status = ApprovalStatus.approved if approved else ApprovalStatus.denied
-        approval.decided_by = actor_id
-        approval.decided_at = datetime.now(UTC)
-        self._save_approval(approval)
-        return approval
-
-    def metrics(self) -> MetricsSummary:
-        local_model_requests = sum(1 for route in self.model_routes if route.provider == "local")
-        cloud_model_requests = sum(1 for route in self.model_routes if route.provider == "bedrock")
-        redactions_total = sum(1 for event in self.events if event.event_type in {"pii.detected", "secret.detected"})
-        denied_actions = sum(1 for event in self.events if event.event_type in {"policy.denied", "tool.blocked", "quota.denied"})
-        tool_calls_total = sum(1 for event in self.events if event.event_type == "tool.called")
-        approvals_pending = sum(1 for approval in self.approvals if approval.status == ApprovalStatus.pending)
-
-        return MetricsSummary(
-            requests_total=sum(1 for event in self.events if event.event_type == "request.received"),
-            estimated_spend_usd=round(sum(route.estimated_cost_usd for route in self.model_routes), 6),
-            local_model_requests=local_model_requests,
-            cloud_model_requests=cloud_model_requests,
-            redactions_total=redactions_total,
-            denied_actions=denied_actions,
-            approvals_pending=approvals_pending,
-            tool_calls_total=tool_calls_total,
-        )
-
-    def reset(self) -> None:
-        for pk in ("AUDIT", "APPROVAL", "ROUTE", "QUOTA", "CACHE"):
-            items = self._table.query(KeyConditionExpression=Key("pk").eq(pk), ProjectionExpression="pk, sk").get("Items", [])
-            with self._table.batch_writer() as batch:
-                for item in items:
-                    batch.delete_item(Key={"pk": item["pk"], "sk": item["sk"]})
+    def save_decision(self, approval: ApprovalRequest, event: AuditEvent) -> None:
+        try:
+            self._table.meta.client.transact_write_items(TransactItems=[
+                {"Put": {
+                    "TableName": self.table_name,
+                    "Item": self._approval_item(approval),
+                    "ConditionExpression": "#status = :pending",
+                    "ExpressionAttributeNames": {"#status": "status"},
+                    "ExpressionAttributeValues": {":pending": "pending"},
+                }},
+                {"Put": {"TableName": self.table_name, "Item": self._event_item(event)}},
+            ])
+        except ClientError as exc:
+            reasons = exc.response.get("CancellationReasons", [])
+            if reasons and reasons[0].get("Code") in {"ConditionalCheckFailed", "TransactionConflict"}:
+                raise ValueError("approval_already_decided") from exc
+            raise
 
     def ready(self) -> bool:
         try:
-            self._table.table_status
-        except Exception:
+            self._table.load()
+            return self._table.table_status in {"ACTIVE", "UPDATING"}
+        except (BotoCoreError, ClientError):
             return False
-        return True
 
     def quota_count(self, actor: Actor) -> int:
-        response = self._table.get_item(Key={"pk": "QUOTA", "sk": _quota_key(actor)})
+        response = self._table.get_item(Key={"pk": "QUOTA", "sk": _quota_key(actor)}, ConsistentRead=True)
         item = response.get("Item")
         return int(item["count"]) if item else 0
 
-    def increment_quota(self, actor: Actor) -> int:
-        response = self._table.update_item(
-            Key={"pk": "QUOTA", "sk": _quota_key(actor)},
-            UpdateExpression=(
-                "SET #role = :role, team = :team, #window = :window "
-                "ADD #count :one"
-            ),
-            ExpressionAttributeNames={
-                "#role": "role",
-                "#window": "window",
-                "#count": "count",
-            },
-            ExpressionAttributeValues={
-                ":role": actor.role.value,
-                ":team": actor.team,
-                ":window": _quota_window(),
-                ":one": Decimal(1),
-            },
-            ReturnValues="UPDATED_NEW",
-        )
+    def increment_quota(self, actor: Actor, limit: int) -> int | None:
+        if limit < 1:
+            return None
+        try:
+            response = self._table.update_item(
+                Key={"pk": "QUOTA", "sk": _quota_key(actor)},
+                UpdateExpression="SET #role = :role, team = :team, #window = :window, expires_at = :ttl ADD #count :one",
+                ConditionExpression="attribute_not_exists(#count) OR #count < :limit",
+                ExpressionAttributeNames={"#role": "role", "#window": "window", "#count": "count"},
+                ExpressionAttributeValues={
+                    ":role": actor.role.value, ":team": actor.team, ":window": _quota_window(),
+                    ":one": 1, ":limit": limit, ":ttl": int((datetime.now(UTC) + timedelta(days=2)).timestamp()),
+                },
+                ReturnValues="UPDATED_NEW",
+            )
+        except ClientError as exc:
+            if exc.response["Error"]["Code"] == "ConditionalCheckFailedException":
+                return None
+            raise
         return int(response["Attributes"]["count"])
 
     def get_cache(self, key: str) -> str | None:

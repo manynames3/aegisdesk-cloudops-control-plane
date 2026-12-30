@@ -41,9 +41,13 @@ The Terraform path provisions:
 - HTTP API Gateway with throttling
 - Cognito user pool and Hosted UI
 - DynamoDB state table
-- IAM permissions for Bedrock and Cost Explorer
+- Read-only Cost Explorer access and evaluation-only Bedrock invocation
 - CloudWatch logs
 - AWS Budget guardrail
+
+Terraform defaults to a public evaluation. Use a dedicated account or isolated environment, backend state and user pool for a customer pilot. Persist `customer_mode = true` in the stack's Terraform inputs for every plan and apply. Never grant the public stack access to customer logs.
+
+Customer mode disables reviewer issuance and Bedrock, removes both grants from Lambda, restricts browser origins to the distribution, selects strict routing and enables DynamoDB point-in-time recovery (additional cost). It does not configure external SSO federation, provision customer users, install Jira credentials or validate provider connectivity. Tagged Cost Explorer requests remain enabled.
 
 Build the Lambda package first:
 
@@ -75,7 +79,7 @@ The deployment principal needs permission to manage:
 - Bedrock invoke permissions for the approved model ID
 - Cost Explorer read-only access
 
-For a customer pilot, start with the Terraform-managed role and narrow resources after the first plan. The runtime role should be able to read/write only the AegisDesk table, write its own logs, call the approved Bedrock model, read bounded CloudWatch Logs Insights results, and read Cost Explorer.
+Review the broad deployment role separately from the runtime role. Lambda can access its own state table and logs; Cost Explorer uses a wildcard resource with application-level tag filtering. Never treat an incident's resource field as an IAM filter.
 
 Minimum runtime permission shape:
 
@@ -156,17 +160,19 @@ AEGISDESK_MAX_REQUEST_CHARS=2000
 AEGISDESK_QUOTA_WINDOW_SECONDS=86400
 ```
 
-Cognito/OIDC:
+Cognito Hosted UI (supply your own values, including the HTTPS pool issuer):
 
 ```bash
 AEGISDESK_COGNITO_USER_POOL_ID=
 AEGISDESK_COGNITO_CLIENT_ID=
 AEGISDESK_COGNITO_HOSTED_UI_DOMAIN=
 AEGISDESK_COGNITO_REGION=us-east-1
-AEGISDESK_AUTH_MODE=jwks
+AEGISDESK_AUTH_MODE=cognito
 AEGISDESK_JWT_ISSUER=
 AEGISDESK_JWT_AUDIENCE=
 ```
+
+For non-Cognito API clients, `AEGISDESK_AUTH_MODE=jwks` verifies RS256 tokens against the configured `AEGISDESK_JWKS_PUBLIC_KEY_PEM`, key ID, issuer and audience. This is not the browser SSO integration. Protected workspaces reject HMAC and implicit policy fallback.
 
 AWS state and models:
 
@@ -226,9 +232,9 @@ Strict mode blocks external model routing before any Bedrock call, disallows loc
 
 Recommended production path:
 
-1. Use Cognito Hosted UI federated to Okta or Microsoft Entra ID.
-2. Map IdP groups to role/team claims.
-3. Configure JWKS issuer and audience.
+1. Configure the pool and app client including callback and logout origins. Terraform uses Cognito; external federation requires extra setup.
+2. Assign each user an `employee`, `manager` or `admin` group and an administrator-controlled `custom:team`. Do not give the app client write access to team membership.
+3. Match the Cognito issuer and app client ID, and supply a working OPA endpoint or binary.
 4. Disable local persona issuance.
 5. Set the web app to production mode so users see the SSO entry point instead of evaluation personas.
 
@@ -237,6 +243,8 @@ NEXT_PUBLIC_AEGISDESK_MODE=production
 NEXT_PUBLIC_SHOW_EVALUATION_TOOLS=false
 AEGISDESK_PERSONA_ISSUER_ENABLED=false
 AEGISDESK_PERSONA_AUTH_ENABLED=false
+AEGISDESK_POLICY_MODE=opa
+AEGISDESK_DATA_BOUNDARY_MODE=customer_strict
 ```
 
 ## Connect Ticketing
@@ -284,7 +292,7 @@ The deployed role needs read-only Logs Insights permissions:
 - `logs:GetQueryResults`
 - `logs:StopQuery`
 
-Scope the IAM resource to the customer log group ARN when possible. The adapter uses strict lookback and result limits. If CloudWatch is selected without a log group or a query fails, AegisDesk does not fabricate fixture evidence; it records the unavailable context in the audit trail.
+Terraform requires `customer_mode=true`, `incident_context_adapter="cloudwatch"` and one explicit `incident_cloudwatch_log_group` name. It derives a scoped ARN in the same account and region and rejects a conflicting or wildcard ARN. Failed queries do not fall back to fixture data.
 
 Supported incident adapters:
 
@@ -308,7 +316,7 @@ The adapter should route requests to the system of record for temporary access, 
 
 Short-term state lives in DynamoDB for hosted deployments. Recommended customer backup options:
 
-1. Enable point-in-time recovery on the AegisDesk table.
+1. Verify point-in-time recovery is enabled (Terraform enables it in customer mode). Rehearse a restore to a separate table and verify the runtime role before cutover.
 2. Export audit records to S3 on a customer-approved schedule.
 3. Forward CloudWatch logs to the customer's SIEM.
 4. Keep Terraform state in a customer-owned backend with versioning enabled.
@@ -356,13 +364,20 @@ Before destroy:
 
 ## Verification Checklist
 
-After install, the Governance tab should show:
+Before opening access:
+
+- Verify green push CI on the current main commit. The deploy job creates a fresh plan and rejects deletions, replacements and downgrades from customer mode. The preflight plan is not promoted.
+- Check `/health/ready` for policy and storage readiness, and `/setup/status` for the expected mode and disabled state controls. For customers verify disabled personas and `customer_strict`.
+- Confirm anonymous `GET /incidents` returns 401, the distribution origin can preflight PATCH, and both home and marketing pages match the build after invalidation.
+- With separate test accounts, verify SSO, group and team isolation, a rejected self-approval and signed-out access denial. Use a sandbox for external writes.
+
+Review workspace settings and integration status:
 
 - Identity configured
 - Policy ready
 - Audit store ready
 - Bedrock enabled or intentionally blocked by customer strict mode
-- Ticketing connected if ticket workflow is in scope
+- Ticket creation confirmed in the sandbox if in scope; configuration is not a connection test
 - Cost Explorer enabled if cost workflow is in scope
 - CloudWatch configured if incident workflow is in scope
 - Kill switch state visible

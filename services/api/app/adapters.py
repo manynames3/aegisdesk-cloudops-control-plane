@@ -7,11 +7,13 @@ from datetime import UTC, datetime, timedelta
 from typing import Protocol
 
 import boto3
-from botocore.exceptions import BotoCoreError, ClientError
 import httpx
+from botocore.exceptions import BotoCoreError, ClientError
 
+from .clarification import access_resource
 from .incident_context import lookup_incident_context
 from .models import ApprovalRequest, IncidentContext, PolicyDecision, Role, ToolCall
+from .redaction import inspect_and_redact
 from .store import actor_from
 
 
@@ -33,11 +35,10 @@ class LocalTicketAdapter:
         result = {}
         if status == "allowed":
             result = {
-                "ticket_id": "TCK-4821",
                 "title": title,
                 "team": team,
                 "severity": severity,
-                "status": "open",
+                "status": "preview",
                 "adapter": self.name,
                 "source": "evaluation_fixture",
             }
@@ -377,6 +378,10 @@ class CloudWatchIncidentAdapter:
                 raise TimeoutError(f"cloudwatch_query_{status.lower()}")
             if self.poll_interval_seconds > 0:
                 time.sleep(self.poll_interval_seconds)
+        try:
+            logs_client.stop_query(queryId=query_id)
+        except (BotoCoreError, ClientError):
+            pass
         raise TimeoutError("cloudwatch_query_poll_limit_exceeded")
 
 
@@ -434,7 +439,7 @@ def _unavailable_incident_context(incident_id: str | None, log_group: str, query
 
 def _safe_logs_pattern(value: str) -> str:
     sanitized = re.sub(r"[^A-Za-z0-9_.:#-]", "", value)
-    return sanitized[:80] or "incident"
+    return (sanitized[:80] or "incident").replace(".", r"\.")
 
 
 def _entry_from_cloudwatch_result(row: list[dict[str, str]]):
@@ -443,10 +448,10 @@ def _entry_from_cloudwatch_result(row: list[dict[str, str]]):
     if not message:
         return None
     return {
-        "timestamp": fields.get("@timestamp") or fields.get("timestamp") or datetime.now(UTC).isoformat(),
+        "timestamp": fields.get("@timestamp") or fields.get("timestamp") or "unknown",
         "level": _normalize_log_level(fields.get("level") or message),
-        "service": fields.get("service") or _service_from_message(message),
-        "message": message,
+        "service": inspect_and_redact(fields.get("service") or _service_from_message(message)).redacted_text[:128],
+        "message": inspect_and_redact(message).redacted_text[:1500],
     }
 
 
@@ -511,10 +516,13 @@ class LocalApprovalAdapter:
         reason: str,
         policy: PolicyDecision,
     ) -> tuple[ToolCall, ApprovalRequest]:
+        resource = access_resource(reason)
+        if not resource:
+            raise ValueError("missing_access_target")
         approval = ApprovalRequest(
             request_id=request_id,
             requester=actor_from(user_id, role, team),
-            resource="prod-payments-db",
+            resource=resource,
             permission="read_only",
             reason=reason,
             risk_level="high",
@@ -528,7 +536,7 @@ class LocalApprovalAdapter:
                 "approval_id": approval.approval_id,
                 "resource": approval.resource,
                 "permission": approval.permission,
-                "expires_in": "2h",
+                "status": "pending",
                 "adapter": self.name,
             },
         )

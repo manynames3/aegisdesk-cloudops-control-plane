@@ -1,6 +1,15 @@
 # Technical Review Evidence
 
-Use this page as the starting point for a senior hiring manager or technical buyer who wants proof paths instead of product copy.
+## Local Release Candidate (2026-12-12)
+
+These results are from a local checkout, not the AWS release linked below.
+
+- 81 API tests passed with SQLite and DynamoDB Local, including [concurrent quota reservations, explicit access targets, approval/audit atomicity, pagination, identity and redaction](../../services/api/tests/test_release.py). The emulator does not test IAM, regional failure or restore.
+- 15 Chromium tests passed, including a controlled Jira HTTP workflow and mobile reload. A separate protected static build at 375 and 1440 pixels started a PKCE redirect against a simulated identity provider, without requesting a persona or case data. No real customer login was attempted.
+- Nine OPA tests and six control evaluations passed. [Five captured spans](trace-sample.md) connect a local chat request to redaction and both policy checks. The 20-request local smoke and MCP tool smoke passed.
+- Terraform format, validation and [four mock-provider plan tests](../../infra/terraform/tests/workspace.tftest.hcl) passed. These do not prove that AWS will accept a plan or that the runtime policy grants the right access.
+
+Before customer use, verify the exact commit in CI, review the real plan, provision separate identities, exercise a bounded log query and approved sandbox ticket, then test alert delivery and a table restore. Keep the public evaluation separate.
 
 ## Live URLs
 
@@ -12,8 +21,8 @@ Use this page as the starting point for a senior hiring manager or technical buy
 
 - CI workflow: <https://github.com/manynames3/aegisdesk-cloudops-control-plane/actions/workflows/ci.yml>
 - AWS deploy workflow: <https://github.com/manynames3/aegisdesk-cloudops-control-plane/actions/workflows/deploy-aws.yml>
-- Passing latest deployment CI: <https://github.com/manynames3/aegisdesk-cloudops-control-plane/actions/runs/38352636804>
-- Verified AWS deployment: <https://github.com/manynames3/aegisdesk-cloudops-control-plane/actions/runs/38352824446>
+- October 13 release CI: <https://github.com/manynames3/aegisdesk-cloudops-control-plane/actions/runs/38352636804>
+- October 13 AWS deployment: <https://github.com/manynames3/aegisdesk-cloudops-control-plane/actions/runs/38352824446>
 - Live operations evidence: [live-operations.md](live-operations.md)
 
 The deploy workflow uses GitHub OIDC, Terraform plan, manual environment-gated apply, frontend publish, CloudFront invalidation, and API smoke test.

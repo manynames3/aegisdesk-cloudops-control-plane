@@ -1,0 +1,14 @@
+node_modules
+.next
+out
+coverage
+test-results
+playwright-report
+*.tsbuildinfo
+*.log
+.env*
+.npmrc
+.git
+*.pem
+*.key
+*.crt

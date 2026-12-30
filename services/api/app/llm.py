@@ -35,7 +35,7 @@ def maybe_generate_with_bedrock(
                 "model": "bedrock-disabled-local-control-fallback",
                 "reason": "bedrock_disabled_local_control_fallback",
                 "external_call": False,
-                "estimated_cost_usd": 0.0008,
+                "estimated_cost_usd": 0.0,
             }
         )
         return None, fallback_route

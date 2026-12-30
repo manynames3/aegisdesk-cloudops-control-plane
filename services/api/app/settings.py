@@ -9,7 +9,11 @@ def _env_bool(name: str, default: bool) -> bool:
     value = os.getenv(name)
     if value is None:
         return default
-    return value.lower() in {"1", "true", "yes", "on"}
+    if value.lower() in {"1", "true", "yes", "on"}:
+        return True
+    if value.lower() in {"0", "false", "no", "off"}:
+        return False
+    raise ValueError(f"invalid_boolean:{name}")
 
 
 @dataclass(frozen=True)
@@ -82,7 +86,7 @@ class Settings:
 
 def get_settings() -> Settings:
     persona_issuer_enabled = _env_bool("AEGISDESK_PERSONA_ISSUER_ENABLED", _env_bool("DEMO_MODE", True))
-    return Settings(
+    settings = Settings(
         persona_issuer_enabled=persona_issuer_enabled,
         auth_secret=os.getenv("AEGISDESK_AUTH_SECRET", "local-control-plane-secret-change-me"),
         auth_mode=os.getenv("AEGISDESK_AUTH_MODE", "hmac").lower(),
@@ -158,3 +162,27 @@ def get_settings() -> Settings:
             if origin.strip()
         ],
     )
+    modes = {
+        "auth_mode": {"hmac", "jwks", "cognito"},
+        "store_backend": {"sqlite", "dynamodb"},
+        "policy_mode": {"auto", "opa", "opa_http", "opa_subprocess", "python"},
+        "data_boundary_mode": {"evaluation", "customer_strict"},
+        "cost_explorer_scope": {"tagged", "account"},
+    }
+    for field, allowed in modes.items():
+        if getattr(settings, field) not in allowed:
+            raise ValueError(f"invalid_{field}")
+    if not settings.persona_issuer_enabled:
+        if settings.auth_mode == "hmac":
+            raise ValueError("protected_workspace_requires_cognito_or_jwks")
+        if settings.auth_mode == "jwks" and not (settings.jwks_public_key_pem and settings.jwt_audience):
+            raise ValueError("protected_jwks_requires_key_and_audience")
+        if settings.policy_mode in {"auto", "python"}:
+            raise ValueError("protected_workspace_requires_explicit_opa")
+    if settings.auth_mode == "cognito" and not (
+        settings.cognito_user_pool_id and settings.cognito_client_id and settings.jwt_issuer.startswith("https://")
+    ):
+        raise ValueError("missing_cognito_configuration")
+    if not 1 <= settings.cloudwatch_query_limit <= 100:
+        raise ValueError("invalid_cloudwatch_query_limit")
+    return settings

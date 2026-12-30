@@ -1,0 +1,41 @@
+services:
+  db:
+    image: postgres:17-alpine
+    env_file: ${AGENTGATE_HOME}/db.env
+    volumes: [state:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "agentgate"]
+      interval: 3s
+      retries: 30
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.4.7
+    command: ["start-dev","--import-realm"]
+    environment:
+      KC_HOSTNAME: http://127.0.0.1:8188
+      JAVA_OPTS_KC_HEAP: -Xms64m -Xmx384m
+    ports: ["127.0.0.1:8188:8080"]
+  fixtures:
+    image: agentgate-local:2
+    command: ["python","agentgate_fixtures.py"]
+    read_only: true
+    cap_drop: [ALL]
+  gateway:
+    image: agentgate-local:2
+    build:
+      context: .
+      dockerfile: scripts/AgentGate.Dockerfile
+    depends_on:
+      db:
+        condition: service_healthy
+      fixtures:
+        condition: service_started
+      keycloak:
+        condition: service_started
+    env_file: ["${AGENTGATE_HOME}/gateway.env","${AGENTGATE_HOME}/config.env"]
+    ports: ["127.0.0.1:9187:9187"]
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    tmpfs: ["/tmp:rw,noexec,nosuid,size=32m"]
+volumes:
+  state:

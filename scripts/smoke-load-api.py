@@ -8,16 +8,17 @@ import sys
 import time
 from pathlib import Path
 
-
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "services" / "api"))
 
-from fastapi.testclient import TestClient  # noqa: E402
+from test_runtime import configure_test_runtime
 
-from app.auth import create_persona_token  # noqa: E402
-from app.main import app, store  # noqa: E402
-from app.models import Actor, Role  # noqa: E402
+configure_test_runtime()
 
+from app.auth import create_persona_token
+from app.main import app, store
+from app.models import Actor, Role
+from fastapi.testclient import TestClient
 
 logging.getLogger("aegisdesk.api").setLevel(logging.WARNING)
 logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -61,7 +62,7 @@ def main() -> int:
             json=payload,
         )
         durations_ms.append((time.perf_counter() - started) * 1000)
-        if response.status_code >= 500:
+        if response.status_code != 200:
             failures.append({"index": index, "status": response.status_code, "body": response.text[:300]})
 
     result = {

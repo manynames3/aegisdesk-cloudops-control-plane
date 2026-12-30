@@ -2,10 +2,10 @@ from __future__ import annotations
 
 from .adapters import (
     CloudWatchIncidentAdapter,
+    IncidentContextAdapter,
     JiraTicketAdapter,
     LocalApprovalAdapter,
     LocalFixtureIncidentAdapter,
-    IncidentContextAdapter,
     LocalTicketAdapter,
     ServiceNowTicketAdapter,
     TicketAdapter,
@@ -100,24 +100,12 @@ def create_ticket(policy: PolicyDecision, title: str, team: str, severity: str) 
 
 
 def lookup_cost_summary(policy: PolicyDecision, summary: dict | None = None) -> ToolCall:
-    status = "allowed" if policy.decision == "allow" else "approval_required"
-
-    result = {}
-    if status == "allowed":
-        result = summary or {
-            "period": "last_7_days",
-            "total_usd": 184.72,
-            "largest_driver": "cloud model experimentation",
-            "recommendation": "route low-value repeated prompts to local model or cache approved answers",
-            "estimated_savings_usd": 37.4,
-        }
-
-        if summary is None and (get_settings().enable_cost_explorer or get_settings().data_boundary_mode == "customer_strict"):
-            return ToolCall(name="cost.summary", status="blocked", policy=policy, result={"status": "unavailable", "error": "verified_cost_data_unavailable"})
-        if summary is None:
-            result["source"] = "evaluation_fixture"
-
-    return ToolCall(name="cost.summary", status=status, policy=policy, result=result)
+    if policy.decision == "approval_required":
+        return ToolCall(name="cost.summary", status="approval_required", policy=policy, result={})
+    if policy.decision != "allow" or not summary or summary.get("source") != "aws_cost_explorer":
+        return ToolCall(name="cost.summary", status="blocked", policy=policy,
+                        result={"status": "unavailable", "error": "verified_cost_data_unavailable"})
+    return ToolCall(name="cost.summary", status="allowed", policy=policy, result=summary)
 
 
 def lookup_incident_context(incident_id: str | None, query: str) -> IncidentContext:

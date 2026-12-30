@@ -9,7 +9,6 @@ from pathlib import Path
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
-
 ROOT = Path(__file__).resolve().parents[1]
 EXPECTED_TOOLS = {
     "create_ticket",
@@ -45,27 +44,33 @@ async def smoke() -> None:
     else:
         params = StdioServerParameters(command=args.command, cwd=str(ROOT))
 
-    async with stdio_client(params) as (read_stream, write_stream):
-        async with ClientSession(read_stream, write_stream) as session:
-            await session.initialize()
-            tools = await session.list_tools()
-            tool_names = {tool.name for tool in tools.tools}
-            missing = EXPECTED_TOOLS - tool_names
-            if missing:
-                raise AssertionError(f"missing MCP tools: {sorted(missing)}")
+    async with (
+        stdio_client(params) as (read_stream, write_stream),
+        ClientSession(read_stream, write_stream) as session,
+    ):
+        await session.initialize()
+        tools = await session.list_tools()
+        tool_names = {tool.name for tool in tools.tools}
+        missing = EXPECTED_TOOLS - tool_names
+        if missing:
+            raise AssertionError(f"missing MCP tools: {sorted(missing)}")
 
-            ticket = await session.call_tool(
-                "create_ticket",
-                {"title": "VPN outage", "team": "CloudOps", "severity": "high"},
-            )
-            if ticket.isError:
-                raise AssertionError("create_ticket returned an MCP error")
+        ticket = await session.call_tool(
+            "create_ticket",
+            {"title": "VPN outage", "team": "CloudOps", "severity": "high"},
+        )
+        if ticket.isError:
+            raise AssertionError("create_ticket returned an MCP error")
 
-            payload = json.loads(ticket.content[0].text)
-            if payload.get("status") != "open" or not str(payload.get("ticket_id", "")).startswith("TCK-"):
-                raise AssertionError(f"unexpected ticket payload: {payload}")
+        payload = json.loads(ticket.content[0].text)
+        if payload.get("status") != "preview" or "ticket_id" in payload:
+            raise AssertionError(f"unexpected ticket payload: {payload}")
+        cost = await session.call_tool("lookup_cost_summary", {})
+        summary = json.loads(cost.content[0].text)
+        if cost.isError or summary.get("status") != "unavailable" or "total_usd" in summary:
+            raise AssertionError("MCP cannot report an unverified total")
 
-            print("MCP smoke passed:", ", ".join(sorted(tool_names)))
+        print("MCP smoke passed:", ", ".join(sorted(tool_names)))
 
 
 if __name__ == "__main__":

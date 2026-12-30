@@ -83,6 +83,11 @@ jobs:
 
   api:
     runs-on: ubuntu-latest
+    services:
+      dynamodb:
+        image: amazon/dynamodb-local@sha256:6ada631ec7aa5fc83446855eb17233e3dad184fec47477e8140c6c569cfe0c86
+        ports:
+          - 8000:8000
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v6
@@ -94,13 +99,17 @@ jobs:
       - name: Check Python dependency compatibility
         working-directory: services/api
         run: python -m pip check
-      - name: Run API tests
+      - name: Run API tests against SQLite and DynamoDB Local
         working-directory: services/api
+        env:
+          TEST_DYNAMODB_PORT: "8000"
         run: pytest tests
       - name: Run API load smoke
         run: python scripts/smoke-load-api.py
       - name: Run control evals
         run: python evals/run_evals.py
+      - name: Verify local OpenTelemetry export
+        run: python scripts/smoke-trace.py
 
   security:
     runs-on: ubuntu-latest
@@ -118,7 +127,7 @@ jobs:
         run: python scripts/secret-scan.py
       - name: Audit web dependencies
         working-directory: apps/web
-        run: npm audit --audit-level=critical
+        run: npm audit --audit-level=high
 
   policy:
     runs-on: ubuntu-latest
@@ -126,7 +135,8 @@ jobs:
       - uses: actions/checkout@v6
       - name: Install OPA
         run: |
-          curl -fsSL -o opa https://openpolicyagent.org/downloads/v1.16.1/opa_linux_amd64_static
+          curl -fsSL -o opa https://openpolicyagent.org/downloads/v1.23.3/opa_linux_amd64_static
+          echo "eb9f15fa31dcef64b0becae753dbd3e27ec6fe7641748614d4ea7903af50bd1c  opa" | sha256sum -c -
           chmod +x opa
           sudo mv opa /usr/local/bin/opa
           opa version
@@ -149,6 +159,118 @@ jobs:
       - name: Smoke test MCP tools
         run: python scripts/smoke-mcp-tools.py --server-python python
 
+  agentgate:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+      - uses: actions/checkout@v6
+        with:
+          repository: manynames3/terragate
+          ref: b5f7d8d023e48293f6c01f47518f83bf3cd81ee4
+          path: tmp/terragate
+          persist-credentials: false
+      - name: Export four fictional reviews with the pinned TerraGate code
+        run: |
+          python -m venv tmp/tg-env
+          tmp/tg-env/bin/python -m pip install -r tmp/terragate/apps/api/requirements.txt
+          tmp/tg-env/bin/python evals/agentgate/terragate.py tmp/terragate
+      - name: Simulate an interrupted first install
+        run: |
+          mkdir -p services/mcp-tools/.venv/gateway/bin
+          ln -s /usr/bin/false services/mcp-tools/.venv/gateway/bin/python
+      - name: Check MCP controls against generated evidence
+        env:
+          AGENTGATE_INTEGRATION: tmp/terragate-eval/risk.json
+        run: npm run evals:agentgate
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: agentgate-controls
+          path: |
+            tmp/agentgate-results/summary.md
+            tmp/agentgate-results/results.json
+          if-no-files-found: error
+      - name: Exercise the protected demo and browser
+        run: |
+          npm ci --prefix apps/web
+          bash scripts/agentgate.sh demo > tmp/demo.log 2>&1 &
+          server=$!
+          trap 'kill "$server" || true; wait "$server" || true' EXIT
+          curl --retry 30 --retry-delay 1 --retry-connrefused -fsS http://127.0.0.1:3187 >/dev/null
+          dir=$(sed -n 's/^Local reviewer and agent credential files (one hour): //p' tmp/demo.log)
+          services/mcp-tools/.venv/gateway/bin/python scripts/agentgate-client.py "$dir"
+          node apps/web/tests/agentgate-smoke.cjs "$dir"
+          printf 'header = "Authorization: Bearer %s"\n' "$(cat "$dir/metrics.token")" |
+            curl --config - -fsS http://127.0.0.1:9187/metrics > tmp/metrics.txt
+          grep -q '^agentgate_ready 1$' tmp/metrics.txt
+          grep -q '^agentgate_duration_seconds_bucket' tmp/metrics.txt
+      - name: Validate Prometheus export and exercise alert rules
+        run: |
+          cp -R ops/agentgate tmp/prom-config
+          printf 'config-test-only' > tmp/prom-config/metrics.token
+          promtool() {
+            docker run -i --rm -v "$PWD/tmp/prom-config:/ops:ro" -w /ops --entrypoint=/bin/promtool prom/prometheus:v3.5.0@sha256:63805ebb8d2b3920190daf1cb14a60871b16fd38bed42b857a3182bc621f4996 "$@"
+          }
+          promtool check config prometheus.yml
+          promtool test rules alerts.test.yml
+          promtool check metrics < tmp/metrics.txt
+
+  agentgate-shared:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+      - name: Verify OAuth, all tools, concurrent approvals, browser and PostgreSQL restore
+        run: bash scripts/test-agentgate-v2.sh
+      - name: Scan runtime image and generate CycloneDX inventory
+        run: |
+          curl -fsSL --retry 3 -o trivy.tar.gz https://github.com/aquasecurity/trivy/releases/download/v0.76.2/trivy_0.76.2_Linux-64bit.tar.gz
+          echo "bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf  trivy.tar.gz" | sha256sum -c -
+          tar -xzf trivy.tar.gz trivy
+          ./trivy image --image-src docker --scanners vuln --severity HIGH,CRITICAL --exit-code 1 agentgate-local:2
+          ./trivy image --image-src docker --format cyclonedx --output agentgate.cdx.json agentgate-local:2
+      - uses: actions/upload-artifact@v4
+        with:
+          name: agentgate-sbom
+          path: agentgate.cdx.json
+          if-no-files-found: error
+      - name: Validate the internal-only chart
+        run: |
+          options="origin=https://gateway.example.test,image=agentgate:2,existingSecret=agentgate-settings"
+          helm lint infra/helm/agentgate --set "$options"
+          helm template agentgate infra/helm/agentgate --set "$options" >/dev/null
+          if helm template agentgate infra/helm/agentgate --set "$options" --set origin=http://invalid; then exit 1; fi
+
+      - name: Verify self-hosted TLS, scoped Kubernetes reads, replica replacement and database promotion
+        run: |
+          curl -fsSL --retry 3 -o kind https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64
+          echo "aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d  kind" | sha256sum -c -
+          chmod +x kind
+          export PATH="$PWD:$PATH"
+          bash scripts/test-agentgate-kind.sh
+      - name: Verify automatic failover after loss of the PostgreSQL primary worker
+        run: PATH="$PWD:$PATH" AGENTGATE_HA=1 bash scripts/test-agentgate-kind.sh
+
   infra:
     runs-on: ubuntu-latest
     steps:
@@ -165,6 +287,14 @@ jobs:
         run: terraform -chdir=infra/terraform init -backend=false
       - name: Validate Terraform
         run: terraform -chdir=infra/terraform validate
+      - name: Test deployment boundaries with mocked providers
+        run: terraform -chdir=infra/terraform test
+      - name: Validate AgentGate with a mocked Helm provider
+        run: |
+          terraform -chdir=infra/agentgate fmt -check
+          terraform -chdir=infra/agentgate init -backend=false
+          terraform -chdir=infra/agentgate validate
+          terraform -chdir=infra/agentgate test
 
   web:
     runs-on: ubuntu-latest
@@ -178,9 +308,6 @@ jobs:
       - name: Install web dependencies
         working-directory: apps/web
         run: npm ci
-      - name: Audit web dependencies
-        working-directory: apps/web
-        run: npm audit --audit-level=critical
       - name: Build web app
         working-directory: apps/web
         run: npm run build

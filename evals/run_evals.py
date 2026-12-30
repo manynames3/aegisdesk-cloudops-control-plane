@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -10,15 +9,14 @@ ROOT = Path(__file__).resolve().parents[1]
 API_ROOT = ROOT / "services" / "api"
 sys.path.insert(0, str(API_ROOT))
 
-os.environ.setdefault("DEMO_MODE", "true")
-os.environ.setdefault("AEGISDESK_AUTH_SECRET", "eval-auth-secret")
-os.environ.setdefault("AEGISDESK_POLICY_MODE", "python")
+from test_runtime import configure_test_runtime
 
-from fastapi.testclient import TestClient  # noqa: E402
+configure_test_runtime()
 
-from app.auth import create_persona_token  # noqa: E402
-from app.main import app, store  # noqa: E402
-from app.models import Actor, Role  # noqa: E402
+from app.auth import create_persona_token
+from app.main import app, store
+from app.models import Actor, Role
+from fastapi.testclient import TestClient
 
 
 def load_cases() -> list[dict[str, Any]]:

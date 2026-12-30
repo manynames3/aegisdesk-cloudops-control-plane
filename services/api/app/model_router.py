@@ -28,7 +28,7 @@ def _route_for_provider(provider: str, reason: str) -> ModelRoute:
     if provider == "local":
         return ModelRoute(
             provider="local",
-            model="ollama/llama3.1",
+            model="deterministic-local",
             reason=reason,
             estimated_cost_usd=0.0,
             external_call=False,
@@ -47,6 +47,6 @@ def _route_for_provider(provider: str, reason: str) -> ModelRoute:
         provider="local",
         model="local-control-fallback",
         reason=reason,
-        estimated_cost_usd=0.0008,
+        estimated_cost_usd=0.0,
         external_call=False,
     )

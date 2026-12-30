@@ -1,0 +1,15 @@
+image: ""
+existingSecret: ""
+origin: ""
+replicas: 2
+resources:
+  requests: {cpu: 100m, memory: 192Mi}
+  limits: {cpu: "1", memory: 512Mi}
+# Optional existing service account with namespace-scoped list permissions.
+workloadServiceAccount: ""
+# Existing ConfigMap with a ca.crt PEM bundle.
+trustConfigMap: ""
+# Default deny. Add only approved NetworkPolicyPeer entries and destination ports.
+network:
+  ingressPeers: []
+  egress: []

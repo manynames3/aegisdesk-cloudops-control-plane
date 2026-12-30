@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from typing import Literal
-from uuid import uuid4
 
 from mcp.server.fastmcp import FastMCP
 
@@ -12,24 +11,24 @@ mcp = FastMCP("aegisdesk-cloudops-tools")
 def create_ticket(title: str, team: str, severity: Literal["low", "medium", "high"] = "medium") -> dict:
     """Create a local support ticket payload for the governed CloudOps workflow."""
     return {
-        "ticket_id": f"TCK-{uuid4().hex[:6].upper()}",
+        "source": "local_preview",
         "title": title,
         "team": team,
         "severity": severity,
-        "status": "open",
+        "status": "preview",
     }
 
 
 @mcp.tool()
 def request_temporary_read_only_access(user_id: str, team: str, resource: str, reason: str) -> dict:
-    """Create an approval request for temporary read-only production access."""
+    """Preview a request locally. No approval is submitted or access granted."""
     return {
-        "approval_id": f"APR-{uuid4().hex[:8].upper()}",
+        "source": "local_preview",
         "requester": user_id,
         "team": team,
         "resource": resource,
         "permission": "read_only",
-        "status": "pending",
+        "status": "preview",
         "reason": reason,
         "expires_in": "2h",
     }
@@ -37,14 +36,8 @@ def request_temporary_read_only_access(user_id: str, team: str, resource: str, r
 
 @mcp.tool()
 def lookup_cost_summary(period: str = "last_7_days") -> dict:
-    """Return a local cost summary payload for the governed CloudOps workflow."""
-    return {
-        "period": period,
-        "total_usd": 184.72,
-        "largest_driver": "cloud model experimentation",
-        "recommendation": "route repeated low-value prompts locally or cache approved answers",
-        "estimated_savings_usd": 37.4,
-    }
+    """Cost evidence requires an authorized request through the control plane."""
+    return {"period": period, "status": "unavailable", "error": "authenticated_api_required"}
 
 
 @mcp.tool()

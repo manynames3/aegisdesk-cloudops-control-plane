@@ -19,6 +19,7 @@ type Action = {
   action_id: string;
   operation: string;
   target: string;
+  issue_type?: string;
   arguments: Record<string, string>;
   requester: Identity;
   state: string;
@@ -83,6 +84,9 @@ type Incident = {
     detail: Record<string, unknown>;
   }[];
 };
+type CaseSummary = Pick<Incident, "incident_id" | "title" | "severity" | "service" | "resource" |
+  "environment" | "owner" | "status" | "updated_at" | "runbooks"> & { actions: Pick<Action, "state">[] };
+
 type Section =
   "Overview" | "Evidence" | "Investigation" | "Actions" | "Ticket" | "Timeline";
 const label = (value: string) => value.replaceAll("_", " ");
@@ -92,15 +96,17 @@ export function IncidentWorkspace({
   apiBase,
   headers,
   identityKey,
+  jiraAvailable,
   mode = "incidents",
 }: {
   apiBase: string;
   headers: () => Promise<HeadersInit>;
   identityKey: string;
+  jiraAvailable: boolean;
   mode?: "incidents" | "investigations" | "actions" | "runbooks";
 }) {
-  const [cases, setCases] = useState<Incident[] | null>(null);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [cases, setCases] = useState<CaseSummary[] | null>(null);
+  const [selected, setSelected] = useState<Incident | null>(null);
   const [section, setSection] = useState<Section>(
     mode === "actions" ? "Actions" : "Overview",
   );
@@ -117,7 +123,6 @@ export function IncidentWorkspace({
   const [note, setNote] = useState("");
   const [kind, setKind] = useState("note");
   const [ticketKey, setTicketKey] = useState("");
-  const selected = cases?.find((item) => item.incident_id === selectedId);
 
   async function request<T>(
     path: string,
@@ -130,20 +135,36 @@ export function IncidentWorkspace({
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     const data = await response.json();
-    if (!response.ok)
+    if (!response.ok) {
+      if (response.status === 422) throw new Error("Invalid incident details. Check the required fields and log reference.");
+      if (response.status === 401) throw new Error("Session expired. Sign in again.");
+      const reason = String(data.detail ?? `API ${response.status}`);
       throw new Error(
-        `${response.status === 403 ? "Permission denied: " : ""}${label(String(data.detail ?? `API ${response.status}`))}${data.error_id ? ` (${data.error_id})` : ""}`,
+        `${response.status === 403 ? "Permission denied: " : ""}${label(reason)}${data.error_id ? ` (${data.error_id})` : ""}`,
       );
+    }
     return data;
   }
 
-  async function refresh() {
+  async function refresh(id = selected?.incident_id) {
     setLoading(true);
     setError("");
     try {
-      setCases(
-        (await request<{ incidents: Incident[] }>("/incidents")).incidents,
-      );
+      if (id) {
+        const incident = await request<Incident>(`/incidents/${id}`);
+        setSelected(incident);
+        setCases((current) => current?.map((item) => item.incident_id === id ? incident : item) ?? [incident]);
+        return;
+      }
+      const queue: CaseSummary[] = [];
+      let cursor: string | null = null;
+      do {
+        const url: string = cursor ? `/incidents?cursor=${encodeURIComponent(cursor)}` : "/incidents";
+        const page: { incidents: CaseSummary[]; next_cursor: string | null } = await request(url);
+        queue.push(...page.incidents);
+        cursor = page.next_cursor;
+      } while (cursor);
+      setCases(queue);
     } catch (failure) {
       setError(
         failure instanceof Error
@@ -157,7 +178,7 @@ export function IncidentWorkspace({
 
   useEffect(() => {
     setCases(null);
-    setSelectedId(null);
+    setSelected(null);
     void refresh();
   }, [identityKey]);
 
@@ -199,7 +220,7 @@ export function IncidentWorkspace({
     extra: Record<string, unknown> = {},
     method = "POST",
   ) {
-    if (!selected) return;
+    if (!selected || busy || loading) return;
     setBusy(true);
     setError("");
     try {
@@ -208,6 +229,7 @@ export function IncidentWorkspace({
         method,
         { version: selected.version, ...extra },
       );
+      setSelected(updated);
       setCases(
         (current) =>
           current?.map((item) =>
@@ -233,7 +255,8 @@ export function IncidentWorkspace({
     try {
       const incident = await request<Incident>("/incidents", "POST", data);
       setCases((current) => [incident, ...(current ?? [])]);
-      setSelectedId(incident.incident_id);
+      setSelected(incident);
+      setSection("Overview");
       setCreating(false);
     } catch (failure) {
       setError(
@@ -272,7 +295,7 @@ export function IncidentWorkspace({
 
   return (
     <div className="incidentWorkspace">
-      {error && (
+      {error && !creating && (
         <div className="incidentError" role="alert">
           {error}
           <button
@@ -314,7 +337,7 @@ export function IncidentWorkspace({
               >
                 <RefreshCw size={16} />
               </button>
-              <button type="button" onClick={() => setCreating(true)}>
+              <button type="button" disabled={loading || busy || !cases} onClick={() => { setError(""); setCreating(true); }}>
                 <Plus size={16} />
                 New incident
               </button>
@@ -335,7 +358,7 @@ export function IncidentWorkspace({
                     {
                       cases.filter(
                         (item) =>
-                          item.severity === "critical" ||
+                          (item.status !== "resolved" && item.severity === "critical") ||
                           item.actions.some((action) =>
                             [
                               "failed",
@@ -434,8 +457,9 @@ export function IncidentWorkspace({
                           <button
                             type="button"
                             className="incidentLink"
+                            disabled={loading}
                             onClick={() => {
-                              setSelectedId(item.incident_id);
+                              void refresh(item.incident_id);
                               setSection(
                                 mode === "actions" ? "Actions" : "Overview",
                               );
@@ -508,7 +532,8 @@ export function IncidentWorkspace({
           <button
             className="incidentBack"
             type="button"
-            onClick={() => setSelectedId(null)}
+            disabled={busy || loading}
+            onClick={() => { setSelected(null); setNote(""); setTicketKey(""); setError(""); }}
           >
             <ArrowLeft size={16} />
             Incident queue
@@ -529,6 +554,9 @@ export function IncidentWorkspace({
                 {selected.severity}
               </span>
               <span className="incidentBadge">{label(selected.status)}</span>
+              <button type="button" aria-label="Refresh incident" title="Refresh incident" disabled={loading || busy} onClick={() => void refresh()}>
+                <RefreshCw size={15} />
+              </button>
             </div>
           </header>
           <div className="incidentMetadata">
@@ -601,7 +629,7 @@ export function IncidentWorkspace({
                 </div>
                 <h3>Operational evidence</h3>
                 <p>
-                  {label(selected.evidence_state)}
+                  {selected.evidence_checked_at ? label(selected.evidence_state) : "Not checked"}
                   {selected.evidence?.loaded_at
                     ? ` - collected ${timestamp(selected.evidence.loaded_at)}`
                     : " - no collected CloudWatch evidence"}
@@ -636,7 +664,7 @@ export function IncidentWorkspace({
                 </button>
               </div>
               <p role="status">
-                {busy ? "Loading evidence..." : label(selected.evidence_state)}
+                {busy ? "Loading evidence..." : selected.evidence_checked_at ? label(selected.evidence_state) : "Not checked"}
                 {selected.evidence_checked_at &&
                   ` - checked ${timestamp(selected.evidence_checked_at)}`}
               </p>
@@ -738,7 +766,7 @@ export function IncidentWorkspace({
                 <h3>Governed responses</h3>
                 <button
                   disabled={
-                    busy || !["open", "investigating"].includes(selected.status)
+                    busy || !jiraAvailable || !["open", "investigating"].includes(selected.status)
                   }
                   type="button"
                   onClick={() => {
@@ -754,6 +782,7 @@ export function IncidentWorkspace({
                   Propose Jira ticket
                 </button>
               </div>
+              {!jiraAvailable && <p role="status">Jira is unavailable in this workspace.</p>}
               {selected.actions.length === 0 && <p>No proposed actions.</p>}
               {selected.actions.map((action) => (
                 <article className="incidentAction" key={action.action_id}>
@@ -764,6 +793,8 @@ export function IncidentWorkspace({
                   <dl className="incidentFacts">
                     <dt>Target</dt>
                     <dd>{action.target}</dd>
+                    <dt>Issue type</dt>
+                    <dd>{action.issue_type ?? "New approval required"}</dd>
                     <dt>Requested by</dt>
                     <dd>
                       {action.requester.user_id} / {action.requester.role} /{" "}
@@ -976,6 +1007,7 @@ export function IncidentWorkspace({
                     <input
                       autoFocus={name === "title"}
                       required={name !== "evidence_filter"}
+                      pattern={name === "evidence_filter" ? "[A-Za-z0-9][A-Za-z0-9_.:#\\-]*" : undefined}
                       name={String(name)}
                       maxLength={Number(length)}
                     />

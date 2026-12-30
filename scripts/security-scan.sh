@@ -4,7 +4,7 @@ set -euo pipefail
 python3 scripts/secret-scan.py
 
 if [ -d apps/web/node_modules ]; then
-  npm --prefix apps/web audit --audit-level=critical
+  npm --prefix apps/web audit --audit-level=high
 else
   echo "Skipping npm audit: apps/web/node_modules is not installed."
 fi
