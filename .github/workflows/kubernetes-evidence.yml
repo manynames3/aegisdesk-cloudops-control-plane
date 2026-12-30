@@ -84,10 +84,15 @@ jobs:
             exit 1
           fi
           curl --fail --silent --show-error http://127.0.0.1:18000/health/live | python -m json.tool
-          jq -e '.details.policy == {"mode":"opa","ready":true} and .details.store.ready' /tmp/aegisdesk-ready.json
+          jq -e '.details.policy == {"mode":"opa_http","ready":true} and .details.store.ready' /tmp/aegisdesk-ready.json
           kubectl scale deployment/aegisdesk-opa --replicas=0
           kubectl rollout status deployment/aegisdesk-opa --timeout=90s
-          test "$(curl -sS -o /tmp/offline.json -w '%{http_code}' http://127.0.0.1:18000/health/ready)" = 503
+          for i in $(seq 1 30); do
+            code=$(curl -sS -o /tmp/offline.json -w '%{http_code}' http://127.0.0.1:18000/health/ready)
+            if [ "$code" = 503 ]; then break; fi
+            sleep 1
+          done
+          test "$code" = 503
           jq -e '.detail.policy.ready == false and .detail.store.ready' /tmp/offline.json
           curl -fsS http://127.0.0.1:18000/health/live
           kubectl scale deployment/aegisdesk-opa --replicas=1
