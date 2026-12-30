@@ -1,167 +1,144 @@
-![AegisDesk with AgentGate MCP. Give agents evidence. Keep control of changes.](docs/assets/aegisdesk.svg)
+![AegisDesk and AgentGate MCP. Give agents evidence. Keep control of changes.](docs/assets/aegisdesk.svg)
 
 <p align="center">
-  <a href="#agentgate-21"><strong>Run locally</strong></a> &nbsp;·&nbsp;
-  <a href="#one-approval-four-simultaneous-attempts"><strong>See the test results</strong></a> &nbsp;·&nbsp;
-  <a href="docs/evidence/agentgate.mp4"><strong>Watch 65s demo</strong></a> &nbsp;·&nbsp;
-  <a href="https://d27myiy7bbj1rz.cloudfront.net">AWS preview</a>
+  <a href="#quickstart"><strong>Run locally</strong></a> ·
+  <a href="#reliability-tests"><strong>Test results</strong></a> ·
+  <a href="docs/integrations/agentgate-v2.md#install-in-an-existing-environment"><strong>Self-host</strong></a>
 </p>
 
-**AegisDesk** gives platform and SRE teams one place to investigate incidents, review proposed actions and trace decisions. **AgentGate MCP** lets Codex and Claude Code inspect that evidence and explain Terraform risk without receiving AWS credentials.
+**Investigate infrastructure risks without handing cloud credentials to a coding agent.** AgentGate MCP lets Codex and Claude Code inspect Terraform reviews, Kubernetes workloads and GitHub changes. AegisDesk gives on-call teams a shared incident workspace.
 
-![AgentGate 2.0 review queue showing a blocked Terraform plan, two creates, one replacement and eleven findings](docs/evidence/screenshots/agentgate-v2.png)
+When Terraform policy blocks a plan, the agent can explain why. A human reviewer can approve [one simulated impact report](#one-approval-four-attempts). **The plan stays blocked.** AgentGate has no infrastructure write tools.
 
-## What happens when a plan is blocked?
+<p align="center">
+  <a href="https://github.com/manynames3/aegisdesk-cloudops-control-plane/actions/workflows/ci.yml"><img alt="Continuous integration on main" src="https://github.com/manynames3/aegisdesk-cloudops-control-plane/actions/workflows/ci.yml/badge.svg?branch=main"></a>
+  <a href="docs/releases/agentgate-v2.1.0.md"><img alt="AgentGate MCP 2.1" src="https://img.shields.io/badge/AgentGate-2.1-007D70"></a>
+  <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-244952"></a>
+</p>
 
-A database replacement, public ingress and broad IAM permissions show up in a Terraform review. Your on-call engineer needs to understand the impact before anyone touches production.
+[![AgentGate review queue for the payments team showing two creates, one replacement and 11 policy findings.](docs/evidence/screenshots/agentgate-v2.png)](docs/evidence/screenshots/agentgate-v2.png)
 
-| Who | What they can do in AgentGate |
-| --- | --- |
-| **Triage engineer** | Ask a coding agent for the change counts and the rules that fired. The agent receives a scoped summary. Raw Terraform values stay in TerraGate. |
-| **Release requester** | Request a simulation of the exact review revision. A triage credential alone cannot submit it. |
-| **Human reviewer** | Inspect the evidence in AegisDesk, reject the request or authorize one report. A newer revision invalidates the approval. |
-| **Auditor** | Follow the request through its decisions and see denied calls, policy revisions and latency in the [audit explorer](docs/evidence/screenshots/agentgate-v2-trace.png). |
+## Quickstart
 
-**The plan stays blocked.** Approval authorizes one impact report. AgentGate has no infrastructure write tools.
+The sandbox starts a gateway, Keycloak and PostgreSQL with fictional data. **No cloud account, API keys or AI subscription required.**
 
-## AgentGate 2.1
-
-**Try the whole review loop on your laptop.** One command starts the gateway, PostgreSQL, Keycloak and fictional Kubernetes, GitHub and CloudWatch endpoints. The verification command exercises all nine tools and leaves a request for you to review.
-
-Use Python 3.12, Node 22, npm and Docker Compose on macOS or Linux. Run these commands from the repository root.
-
-```sh
-./agentgate up
-./agentgate verify
-```
-
-Open [the console](http://127.0.0.1:9187/gateway) as **reviewer** with the password file printed at startup. Approve a simulation, generate one report and inspect its audit trail. Run `./agentgate connect triage` for Codex setup and `./agentgate down` to stop the sandbox.
-
-[Connect a client and try all nine tools](docs/integrations/agentgate-v2.md#connect-an-agent) · [Self-host with Helm or Terraform](docs/integrations/agentgate-v2.md#install-in-an-existing-environment) · [Understand the limits](docs/integrations/agentgate-v2.md#verification-boundary)
-
-## One approval, four simultaneous attempts
-
-In the end-to-end test, a reviewer signed in through Keycloak and approved one simulation from a mobile viewport. Four requests then raced to generate the report. **One succeeded (HTTP 200). Three were blocked (HTTP 409).** The Terraform plan stayed blocked.
-
-| One simulated report | Three blocked retries |
-| --- | --- |
-| [![Simulation result showing no changes applied and the Terraform policy still blocked](docs/evidence/screenshots/agentgate-v2-report.png)](docs/evidence/screenshots/agentgate-v2-report.png) | [![Request trace showing one approval, one simulation and three blocked attempts](docs/evidence/screenshots/agentgate-v2-trace.png)](docs/evidence/screenshots/agentgate-v2-trace.png) |
-
-[Mobile review](docs/evidence/screenshots/agentgate-v2-mobile.png) · [Workspace settings](docs/evidence/screenshots/agentgate-v2-workspace.png) · [Browser assertions](apps/web/tests/agentgate-v2.cjs)
-
-<details>
-<summary>Reproduce the test and capture the screenshots</summary>
-
-Use a disposable local checkout with the prerequisites above and Chrome installed. Stop the regular sandbox first to free ports 8188 and 9187. The integration test creates its own credentials and fictional data, adds a one-time code to the reviewer sign-in, restores a database backup and checks that an outage blocks access. It removes its containers and test database on exit.
-
-```sh
-mkdir -p tmp/agentgate-screens
-SCREEN_DIR="$PWD/tmp/agentgate-screens" bash scripts/test-agentgate-v2.sh
-```
-
-The screenshots show the live local application. Request IDs, times and metrics vary by run. All AWS responses in this test come from a local simulator.
-
-</details>
-
-## Try AgentGate
-
-### Lightweight SQLite walkthrough
-
-This five-tool demo shares port 9187 with the team sandbox. Run one at a time.
-
-Use macOS or Linux with **Python 3.12, Node.js 22, npm, Bash and curl**. First launch downloads dependencies and checks the OPA binary. The demo uses fictional data. No cloud account, AI subscription or Terraform installation is required.
-
-From the repository root, run this command and leave it running.
-
-```sh
-npm run demo:agentgate
-```
-
-<details>
-<summary>Starting from a fresh clone?</summary>
+Use macOS or Linux with Python 3.12, Node.js 22, npm and Docker Compose v2. The verification command exercises all nine tools and leaves a request for review.
 
 ```sh
 git clone https://github.com/manynames3/aegisdesk-cloudops-control-plane.git
 cd aegisdesk-cloudops-control-plane
-npm run demo:agentgate
+./agentgate up
+./agentgate verify
 ```
 
-</details>
+1. **Inspect the request.** Open the [review console](http://127.0.0.1:9187/gateway). Sign in as `reviewer` using the password file printed at startup. Select the pending `review_demo` request.
+2. **Check the risk.** Look for one replacement and 11 findings, including broad IAM permissions and public database access. AgentGate reads [sanitized TerraGate findings](docs/integrations/agentgate.md#terragate-exchange) and keeps raw plan values out of the conversation.
+3. **Approve one simulation.** Choose **Approve simulation → Generate report → View request trace**. Match the request ID to the decision and the report.
 
-1. Open [Approvals](http://127.0.0.1:3187) and select **reviewer.token** from the temporary folder printed in your terminal. On macOS, press **⌘⇧G** in the file picker and paste the folder path.
-2. Select **review_demo**. Look for **2 creates**, **1 replacement**, **critical risk** and **11 findings**. The first request is waiting for you.
-3. Choose **Approve simulation → Generate report → View request trace**. Compare the request, approval and report events. No infrastructure changes.
-
-## Connect your coding agent to the SQLite demo
-
-AgentGate runs on the same computer as your client. Use **Streamable HTTP** at `http://127.0.0.1:9187/mcp`. The browser at port `3187` is for human review.
-
-| Get started | What to try |
-| --- | --- |
-| [Connect Codex CLI](docs/integrations/agentgate.md#codex-cli) | Ask for the change summary and policy findings for `review_demo`. |
-| [Connect Claude Code](docs/integrations/agentgate.md#claude-code) | Ask what evidence is available for `INC-PAYMENTS` and what is missing. |
-| [Run the included Python client](docs/integrations/agentgate.md#run-the-sdk-walkthrough) | Exercise all five tools, see two denied calls and submit a simulation using separate role credentials. |
-
-**First prompt for either client**
-
-> Use AgentGate to inspect `review_demo`. How many resources would be replaced? Which findings explain the risk? Cite the rule IDs and tell me what the summary cannot establish.
-
-The triage role can read three tools. Only the release role can request a simulation. Keep `reviewer.token` out of agent workspaces and prompts. **Ctrl-C** in the launcher terminal stops the demo and deletes its temporary workspace. Restarting creates new credentials.
-
-## Choose your evaluation
-
-| | AgentGate MCP | AegisDesk workspace |
-| --- | --- | --- |
-| **Best for** | Testing what a coding agent can see and request | Walking through an incident with operators and approvers |
-| **Where** | [Team sandbox](#agentgate-21) or [SQLite demo](#try-agentgate) | [AWS evaluation](https://d27myiy7bbj1rz.cloudfront.net) or [Docker Compose](#local-run) |
-| **Try** | Review a blocked Terraform change and generate one simulated report | Inspect a team queue, switch reviewer roles and replay a policy decision |
-| **Scope** | v2 sandbox or SQLite demo · simulation only | Evaluation personas · hosted live Jira and CloudWatch workflows remain unverified |
-
-The AWS evaluation does **not** host AgentGate. For a self-hosted pilot, start with the [deployment guide](docs/deployment/self-hosted.md), [data boundaries](docs/security/customer-data-boundary.md) and [pilot checklist](docs/product/pilot-package.md).
-
-## Verify the controls
-
-[![CI](https://github.com/manynames3/aegisdesk-cloudops-control-plane/actions/workflows/ci.yml/badge.svg)](https://github.com/manynames3/aegisdesk-cloudops-control-plane/actions/workflows/ci.yml)
-[![MIT License](https://img.shields.io/badge/license-MIT-126b68)](LICENSE)
-
-**[New in 2.1](docs/releases/agentgate-v2.1.0.md)** · Suspend a compromised identity across replicas, verify tamper-evident audit snapshots offline and restrict gateway traffic with a default-deny network policy. The optional CloudNativePG profile adds automatic database failover. Existing PostgreSQL installations remain supported.
-
-The [v2 workflow](.github/workflows/ci.yml) tests a Keycloak password and one-time code, concurrent approvals and a PostgreSQL restore. It also scans the runtime image and [installs two replicas in Kubernetes](docs/integrations/agentgate-v2.md#exercise-the-deployment), drains a worker under traffic and promotes a database standby. The [release boundary](docs/integrations/agentgate-v2.md#release-boundary) explains what still requires a customer pilot.
-
-The [v2.0 verification run](https://github.com/manynames3/aegisdesk-cloudops-control-plane/actions/runs/52384892218) passed all 11 jobs. It exercised **47 gateway cases** against [TerraGate](https://github.com/manynames3/terragate) evidence and **15 Rego tests**. All **300 Kubernetes calls** succeeded during the worker drain drill. A separate PostgreSQL promotion preserved all 608 prior audit events.
-
-```sh
-npm run smoke:agentgate
-npm run evals:agentgate
-```
-
-Local evaluations use a bundled snapshot. [Reproduce the TerraGate exchange](docs/integrations/agentgate.md#terragate-exchange) to test the full export and import path. See [operating limits](docs/integrations/agentgate.md#operating-limits) before using the gateway beyond the demo.
+Run `./agentgate down` to stop the sandbox. It keeps the local database for your next session.
 
 <details>
-<summary><strong>How the controls work</strong></summary>
+<summary><strong>Connect Codex or another MCP client</strong></summary>
 
-- **Identity and policy.** The server maps a bearer credential to a role, team and environments. [Rego](policies/agentgate.rego) governs tool discovery and direct calls.
-- **Independent review.** The [simulation workflow](services/api/app/agentgate/simulations.py) binds the requester, artifact, revision, policy and expiry. The report and its audit event commit together.
-- **Operational visibility.** The [activity panel and Prometheus rules](docs/integrations/agentgate.md#operations) cover calls, throttling, latency and availability. Local administrators retain control over the SQLite file.
-- **Incident response.** AegisDesk separately supports an [independent Jira approval workflow](docs/operations/incident-workflow.md). An uncertain dispatch must be reconciled before another attempt.
+Register the server once. Start Codex from the same shell. Only the triage role is needed for the example below.
 
-[Architecture](docs/architecture.md) · [Security model](docs/security/security-overview.md) · [Threat model](docs/security/threat-model.md) · [AgentGate 2.1 deployment checklist](docs/releases/agentgate-v2.1.0.md) · [1.0 release notes](docs/releases/agentgate-v1.0.0.md)
+```sh
+export AGENTGATE_TOKEN="$(./agentgate token triage)"
+codex mcp add agentgate --url http://127.0.0.1:9187/mcp --bearer-token-env-var AGENTGATE_TOKEN
+codex mcp list
+```
+
+> Use AgentGate to inspect `review_demo`. How many resources would be replaced? Cite the policy rule IDs behind the block and tell me what the evidence leaves uncertain.
+
+Sandbox tokens expire after 15 minutes. Repeat the export and restart the client to renew. Keep reviewer credentials out of agent workspaces. The [connection guide](docs/integrations/agentgate-v2.md#connect-an-agent) covers Streamable HTTP, role selection and all nine tools.
 
 </details>
 
-## Screenshots
+<details>
+<summary><strong>Prefer a five-tool demo without Docker?</strong></summary>
 
-[Incident workspace](docs/evidence/screenshots/incident-hosted-desktop.png) · [Controlled Jira review](docs/evidence/screenshots/incident-actions-controlled-desktop.png) · [Simulation trace](docs/evidence/screenshots/agentgate-trace.png) · [Full gallery and test conditions](docs/evidence/README.md)
+Stop the team sandbox first. Both launchers use port 9187. With Python 3.12, Node.js 22, npm, Bash and curl installed, run `npm run demo:agentgate` from the checkout. Open [Approvals](http://127.0.0.1:3187) and select `reviewer.token` from the temporary folder printed in the terminal. Press Ctrl-C in that terminal to stop the demo and remove its temporary workspace.
 
-## Local run
+[Codex CLI](docs/integrations/agentgate.md#codex-cli) · [Claude Code](docs/integrations/agentgate.md#claude-code) · [Python client](docs/integrations/agentgate.md#run-the-sdk-walkthrough) · [Download the 65-second walkthrough](https://raw.githubusercontent.com/manynames3/aegisdesk-cloudops-control-plane/main/docs/evidence/agentgate.mp4)
 
-To run the **AegisDesk workspace** with its API, OPA and Jaeger, use Docker Compose from the repository root. AgentGate starts separately with [its own launcher](#try-agentgate).
+</details>
+
+## One approval, four attempts
+
+What happens if four requests try to use the same approval at once? In the [browser test](apps/web/tests/agentgate-v2.cjs), a reviewer signed in with a password and one-time code. Four requests raced to generate the same report.
+
+**One succeeded. Three returned HTTP 409. No infrastructure changed.**
+
+| [The report](docs/evidence/screenshots/agentgate-v2-report.png) | [The audit trail](docs/evidence/screenshots/agentgate-v2-trace.png) |
+| --- | --- |
+| [![The simulation shows the projected impact and a blocked policy decision.](docs/evidence/screenshots/agentgate-v2-report.png)](docs/evidence/screenshots/agentgate-v2-report.png) | [![The request trace shows one simulation followed by three blocked attempts.](docs/evidence/screenshots/agentgate-v2-trace.png)](docs/evidence/screenshots/agentgate-v2-trace.png) |
+
+Each approval covers a specific requester, artifact, revision, policy and expiration. PostgreSQL commits the report and its audit event together. A new plan revision or [emergency suspension](docs/integrations/agentgate-v2.md#emergency-access) invalidates outstanding approvals.
+
+## What each role can do
+
+| Role | A question the team can answer |
+| --- | --- |
+| **Triage** | What changed in this PR? Which pods are restarting? What evidence supports the incident timeline? |
+| **Release** | Which rules blocked this plan? Can I request a simulation for this exact revision? |
+| **Reviewer** | Does this request match the evidence? Should I approve, reject or withdraw it? |
+| **Audit** | Who requested the report, which policy ran and what happened on retry? |
+
+The [gateway policy](policies/agentgate.rego) governs tool discovery and direct calls. The reviewer uses a separate browser identity. The sandbox simulates Kubernetes, GitHub and AWS. Self-hosted installations support scoped Kubernetes and GitHub reads. The AWS alarm tool uses fixtures only.
+
+## Reliability tests
+
+The [AgentGate 2.1 verification run](https://github.com/manynames3/aegisdesk-cloudops-control-plane/actions/runs/52412356279) passed **11 of 11 jobs**, including [52 gateway tests and 15 Rego tests](https://github.com/manynames3/aegisdesk-cloudops-control-plane/actions/runs/52412356279/job/162127280929).
+
+| Drill | What happened in [CI](https://github.com/manynames3/aegisdesk-cloudops-control-plane/actions/runs/52412356279/job/162127280979) |
+| --- | --- |
+| Drain a Kubernetes worker under load | **810 of 810 calls succeeded** over two minutes. The 95th percentile was 1.961 seconds against a two-second target. |
+| Stop the PostgreSQL primary worker | CloudNativePG promoted a standby. Audited requests resumed in **84.6 seconds**. All eight prior events survived and the former primary rejoined. |
+| Restore to a point in time | PostgreSQL replayed the backup through the selected checkpoint and excluded subsequent events. |
+| Revoke an active credential | The gateway rejected the old token after access resumed. Previous approvals stayed invalid. |
+
+These drills used disposable clusters on a single host. Before rollout, test your own traffic, failure domains, identity provider and archive retention. The [v2.1 deployment checklist](docs/releases/agentgate-v2.1.0.md) separates the verified controls from site-specific checks.
+
+<details>
+<summary><strong>Reproduce the results and capture screenshots</strong></summary>
+
+Use a disposable checkout with Chrome installed and ports 8188 and 9187 free. The browser test creates its own credentials and removes its sandbox on exit. The cluster drills require kind, Helm, kubectl and OpenSSL. They create and delete their own local clusters.
+
+```sh
+npm run evals:agentgate
+mkdir -p tmp/agentgate-screens
+SCREEN_DIR="$PWD/tmp/agentgate-screens" bash scripts/test-agentgate-v2.sh
+bash scripts/test-agentgate-kind.sh
+AGENTGATE_HA=1 bash scripts/test-agentgate-kind.sh
+```
+
+[CI workflow](.github/workflows/ci.yml) · [Network policy](ops/agentgate/network.example.yaml) · [Audit verification](docs/integrations/agentgate-v2.md#independent-audit-snapshots) · [Alert rules](ops/agentgate/alerts.yml)
+
+</details>
+
+## AegisDesk incident workspace
+
+Follow a case from the first alert to a reviewed response. Operators can collect evidence, record hypotheses and propose a Jira ticket for independent approval. The [incident workflow](docs/operations/incident-workflow.md) runs separately from AgentGate. Live Jira and CloudWatch integrations require site configuration and verification.
+
+### Screenshots
+
+[![AegisDesk incident queue with a selected case and investigation controls](docs/evidence/screenshots/incident-queue-controlled-desktop.png)](docs/evidence/screenshots/incident-queue-controlled-desktop.png)
+
+[Incident timeline](docs/evidence/screenshots/incident-timeline-controlled-tablet.png) · [Jira review](docs/evidence/screenshots/incident-actions-controlled-desktop.png) · [Mobile approval](docs/evidence/screenshots/agentgate-v2-mobile.png) · [Evidence gallery](docs/evidence/README.md)
+
+### Local run
+
+Start the AegisDesk workspace, API, OPA and Jaeger from the repository root. To start AgentGate separately, follow the [quickstart](#quickstart).
 
 ```sh
 test -e .env || cp .env.example .env
 docker compose up --build
 ```
 
-Open [AegisDesk](http://localhost:3000), [API docs](http://localhost:8000/docs) or [Jaeger](http://localhost:16686). Run `docker compose down` to stop the stack.
+Open [AegisDesk](http://localhost:3000), [API docs](http://localhost:8000/docs) or [Jaeger](http://localhost:16686). Stop the workspace with `docker compose down`.
 
-[Engineering guide and validation](docs/engineering-guide.md) · [Reviewer guide](docs/reviewer-guide.md) · [Known limitations](docs/support/known-limitations.md) · [Documentation index](docs/README.md)
+---
+
+**Plan a pilot** &nbsp; [Self-host AgentGate](docs/integrations/agentgate-v2.md#install-in-an-existing-environment) · [Deploy AegisDesk](docs/deployment/self-hosted.md) · [Review data boundaries](docs/security/customer-data-boundary.md) · [Pilot checklist](docs/product/pilot-package.md)
+
+**Inspect the design** &nbsp; [Architecture](docs/architecture.md) · [Security model](docs/security/security-overview.md) · [Threat model](docs/security/threat-model.md) · [Engineering guide](docs/engineering-guide.md) · [All docs](docs/README.md)
