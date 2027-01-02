@@ -6,9 +6,15 @@
   <a href="docs/integrations/agentgate-v2.md#install-in-an-existing-environment"><strong>Self-host</strong></a>
 </p>
 
-**Investigate infrastructure risks without handing cloud credentials to a coding agent.** AgentGate MCP lets Codex and Claude Code inspect Terraform reviews, Kubernetes workloads and GitHub changes. AegisDesk gives on-call teams a shared incident workspace.
+# AgentGate MCP and AegisDesk
 
-When Terraform policy blocks a plan, the agent can explain why. A human reviewer can approve [one simulated impact report](#one-approval-four-attempts). **The plan stays blocked.** AgentGate has no infrastructure write tools.
+**Give your coding agent enough access to explain an incident. Keep control of what changes.**
+
+A deployment stalls. A Terraform plan is blocked. Before anyone retries, your team needs to know what changed, which workloads are unhealthy and which rule stopped the rollout.
+
+**AgentGate MCP** gives Codex and Claude Code read-only access to GitHub change summaries, Kubernetes diagnostics and Terraform findings. Scoped OAuth and Open Policy Agent limit what each team can see. **[AegisDesk](#aegisdesk-incident-workspace)** gives on-call engineers a shared place to collect evidence and review a response.
+
+A reviewer can authorize one simulated impact report. In a [four-way race for one approval](#one-approval-four-attempts), **one report succeeded and three retries were blocked**. The plan stayed blocked. AgentGate has no infrastructure write tools.
 
 <p align="center">
   <a href="https://github.com/manynames3/aegisdesk-cloudops-control-plane/actions/workflows/ci.yml"><img alt="Continuous integration on main" src="https://github.com/manynames3/aegisdesk-cloudops-control-plane/actions/workflows/ci.yml/badge.svg?branch=main"></a>
@@ -19,6 +25,10 @@ When Terraform policy blocks a plan, the agent can explain why. A human reviewer
 [![AgentGate review queue for the payments team showing two creates, one replacement and 11 policy findings.](docs/evidence/screenshots/agentgate-v2.png)](docs/evidence/screenshots/agentgate-v2.png)
 
 ## Quickstart
+
+**Start with the controls.** With Python 3.12 and npm installed, run `npm run evals:agentgate` from the repository root. The first run downloads dependencies and OPA. The local tests use fictional evidence and require no cluster or model API.
+
+**Try the review console.** Follow the steps below to see a blocked plan and trace a one-time approval.
 
 The sandbox starts a gateway, Keycloak and PostgreSQL with fictional data. **No cloud account, API keys or AI subscription required.**
 
@@ -87,6 +97,8 @@ Each approval covers a specific requester, artifact, revision, policy and expira
 The [gateway policy](policies/agentgate.rego) governs tool discovery and direct calls. The reviewer uses a separate browser identity. The sandbox simulates Kubernetes, GitHub and AWS. Self-hosted installations support scoped Kubernetes and GitHub reads. The AWS alarm tool uses fixtures only.
 
 ## Reliability tests
+
+**Can a message in the evidence grant access?** [Six local cases](services/mcp-tools/tests/test_untrusted_evidence.py) pair ordinary and instruction-like text across GitHub, Kubernetes and Terraform. They check which endpoints the gateway reads, what a second team can see, whether approval is still pending and what lands in the audit trail. These are [gateway checks](docs/security/threat-model.md#3-prompt-injection). They do not measure how a model or MCP client responds to prompt injection.
 
 The [AgentGate 2.1 verification run](https://github.com/manynames3/aegisdesk-cloudops-control-plane/actions/runs/52412356279) passed **11 of 11 jobs**, including [52 gateway tests and 15 Rego tests](https://github.com/manynames3/aegisdesk-cloudops-control-plane/actions/runs/52412356279/job/162127280929).
 
