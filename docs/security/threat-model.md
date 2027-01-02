@@ -56,6 +56,20 @@ Controls:
 - System instructions separated from user/tool content
 - Control evals for policy denial, routing, redaction, and tool authorization
 
+[AgentGate evidence tests](../../services/mcp-tools/tests/test_untrusted_evidence.py)
+run through `npm run evals:agentgate` in CI. The GitHub connector reads the files
+list without fetching the PR description. Kubernetes timeline reads are limited
+to events and deployments, excluding pod logs. The fixtures include patch text
+and event messages, and the tests check that neither reaches summaries or audit
+rows. Terraform rejects an unexpected description field before it can replace
+a blocked snapshot.
+
+The tests then simulate a client that tries to act on the text. They check
+team and role denials, an unavailable apply tool and a release user's pending
+simulation request against the local database. This covers synthetic inputs
+and deterministic enforcement only. Real client behavior, live model responses
+and representative prompt-injection corpora remain untested.
+
 ### 4. Cost Abuse
 
 Risk:
